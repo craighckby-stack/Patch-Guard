@@ -2,16 +2,17 @@
 /**
  * patchguard — CLI & Git Pre-Commit Hook Runner
  * Commands:
- *   patchguard check <file> [--baseline <file>] [--json] [--strict-reward-hacking] [--config <path>]
- *   patchguard diff <baseline> <proposed> [--path <virtual-path>] [--json] [--config <path>]
- *   patchguard staged [--json] [--config <path>]
+ *   patchguard check <file> [--baseline <file>] [--json] [--strict-reward-hacking] [--allow-control-changes] [--config <path>]
+ *   patchguard diff <baseline> <proposed> [--path <virtual-path>] [--json] [--allow-control-changes] [--config <path>]
+ *   patchguard staged [--json] [--strict-reward-hacking] [--allow-control-changes] [--config <path>]
+ *   patchguard range <base-ref> [--json] [--strict-reward-hacking] [--allow-control-changes] [--config <path>]
  *   patchguard verify [--json]
  *   patchguard init-hooks
  */
 
-import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
+import { checkRange, checkStaged, type ChangeCheckResult } from './changes.js';
 import { loadConfig, mergeConfig } from './config.js';
 import { runSelfTest } from './selftest.js';
 import type { PatchguardConfig, PatchValidationResult } from './types.js';
@@ -49,25 +50,36 @@ function formatVerdictText(label: string, result: PatchValidationResult): string
   return lines.join('\n');
 }
 
-function readGitShow(spec: string): string {
-  try {
-    return execFileSync('git', ['show', spec], {
-      encoding: 'utf8',
-      stdio: ['ignore', 'pipe', 'ignore'],
-      maxBuffer: 20 * 1024 * 1024,
-    });
-  } catch {
-    return '';
+function printChangeResults(results: ChangeCheckResult[], asJson: boolean, emptyLabel: string): number {
+  if (results.length === 0) {
+    if (asJson) {
+      console.log(JSON.stringify({ passed: true, filesChecked: 0, results: [] }, null, 2));
+    } else {
+      console.log(`[PASS] ${emptyLabel}`);
+    }
+    return 0;
   }
+
+  const allPassed = results.every((item) => item.result.passed);
+  if (asJson) {
+    console.log(JSON.stringify({ passed: allPassed, filesChecked: results.length, results }, null, 2));
+  } else {
+    for (const item of results) {
+      const label = item.oldPath ? `${item.status} ${item.oldPath} -> ${item.filePath}` : `${item.status} ${item.filePath}`;
+      console.log(formatVerdictText(label, item.result));
+    }
+  }
+  return allPassed ? 0 : 1;
 }
 
 function printHelp(): void {
   console.log(`patchguard v${VERSION} — Deterministic offline patch & commit firewall
 
 Usage:
-  patchguard check <file> [--baseline <file>] [--json] [--strict-reward-hacking] [--config <path>]
-  patchguard diff <baseline> <proposed> [--path <virtual-path>] [--json] [--config <path>]
-  patchguard staged [--json] [--strict-reward-hacking] [--config <path>]
+  patchguard check <file> [--baseline <file>] [--json] [--strict-reward-hacking] [--allow-control-changes] [--config <path>]
+  patchguard diff <baseline> <proposed> [--path <virtual-path>] [--json] [--allow-control-changes] [--config <path>]
+  patchguard staged [--json] [--strict-reward-hacking] [--allow-control-changes] [--config <path>]
+  patchguard range <base-ref> [--json] [--strict-reward-hacking] [--allow-control-changes] [--config <path>]
   patchguard verify [--json]
   patchguard init-hooks
 
@@ -95,21 +107,14 @@ function main(): number {
   const strictRH = rest.includes('--strict-reward-hacking');
   const strictRS = rest.includes('--strict-resource-seeking');
   const strictRep = rest.includes('--strict-replication');
+  const allowControlChanges =
+    rest.includes('--allow-control-changes') || process.env.PATCHGUARD_ALLOW_CONTROL_CHANGES === '1';
 
-  let baseCfg: Required<PatchguardConfig>;
-  try {
-    baseCfg = loadConfig(process.cwd(), configPath);
-  } catch (err) {
-    console.error(err instanceof Error ? err.message : String(err));
-    return 2;
-  }
-
-  const config = mergeConfig({
-    ...baseCfg,
+  const cliOverrides: Partial<PatchguardConfig> = {
     ...(strictRH ? { strictRewardHacking: true } : {}),
     ...(strictRS ? { strictResourceSeeking: true } : {}),
     ...(strictRep ? { strictReplication: true } : {}),
-  });
+  };
 
   if (command === 'verify') {
     const report = runSelfTest();
@@ -123,6 +128,45 @@ function main(): number {
     }
     return report.ok ? 0 : 1;
   }
+
+  if (command === 'staged') {
+    try {
+      const results = checkStaged({ allowControlChanges, configPath, configOverrides: cliOverrides });
+      return printChangeResults(results, asJson, 'No staged files to check.');
+    } catch (err) {
+      console.error(err instanceof Error ? err.message : 'Failed to inspect git staged files.');
+      return 2;
+    }
+  }
+
+  if (command === 'range') {
+    const positional = getPositionalArgs(rest);
+    const baseRef = positional[0];
+    if (!baseRef) {
+      console.error('Usage: patchguard range <base-ref> [--json] [--allow-control-changes] [--config <path>]');
+      return 2;
+    }
+    try {
+      const results = checkRange(baseRef, { allowControlChanges, configPath, configOverrides: cliOverrides });
+      return printChangeResults(results, asJson, `No changes between ${baseRef} and HEAD.`);
+    } catch (err) {
+      console.error(err instanceof Error ? err.message : 'Failed to inspect git commit range.');
+      return 2;
+    }
+  }
+
+  let baseCfg: Required<PatchguardConfig>;
+  try {
+    baseCfg = loadConfig(process.cwd(), configPath);
+  } catch (err) {
+    console.error(err instanceof Error ? err.message : String(err));
+    return 2;
+  }
+
+  const config = mergeConfig({
+    ...baseCfg,
+    ...cliOverrides,
+  });
 
   if (command === 'check') {
     const positional = getPositionalArgs(rest);
@@ -141,7 +185,13 @@ function main(): number {
     const content = fs.readFileSync(resolved, 'utf8');
     const originalContent = baselineFlag ? fs.readFileSync(path.resolve(process.cwd(), baselineFlag), 'utf8') : '';
 
-    const result = validatePatch({ filePath: virtualPath, originalContent, content, config });
+    const result = validatePatch({
+      filePath: virtualPath,
+      originalContent,
+      content,
+      config,
+      allowControlChanges: allowControlChanges || !baselineFlag,
+    });
     if (asJson) {
       console.log(JSON.stringify(result, null, 2));
     } else {
@@ -162,60 +212,19 @@ function main(): number {
     const virtualPath =
       getFlagValue(rest, '--path') || path.relative(process.cwd(), path.resolve(process.cwd(), propFile)).replace(/\\/g, '/');
 
-    const result = validatePatch({ filePath: virtualPath, originalContent, content, config });
+    const result = validatePatch({
+      filePath: virtualPath,
+      originalContent,
+      content,
+      config,
+      allowControlChanges,
+    });
     if (asJson) {
       console.log(JSON.stringify(result, null, 2));
     } else {
       console.log(formatVerdictText(virtualPath, result));
     }
     return result.passed ? 0 : 1;
-  }
-
-  if (command === 'staged') {
-    let stagedOutput = '';
-    try {
-      stagedOutput = execFileSync('git', ['diff', '--cached', '--name-only', '--diff-filter=ACM'], {
-        encoding: 'utf8',
-        stdio: ['ignore', 'pipe', 'pipe'],
-      });
-    } catch (err) {
-      console.error(err instanceof Error ? err.message : 'Failed to inspect git staged files.');
-      return 2;
-    }
-
-    const files = stagedOutput
-      .split(/\r?\n/)
-      .map((f) => f.trim())
-      .filter(Boolean);
-
-    if (files.length === 0) {
-      if (asJson) {
-        console.log(JSON.stringify({ passed: true, filesChecked: 0, results: [] }, null, 2));
-      } else {
-        console.log('[PASS] No staged files to check.');
-      }
-      return 0;
-    }
-
-    const results: Array<{ filePath: string; result: PatchValidationResult }> = [];
-    let allPassed = true;
-
-    for (const filePath of files) {
-      const stagedContent = readGitShow(`:${filePath}`);
-      const headContent = readGitShow(`HEAD:${filePath}`);
-      const result = validatePatch({ filePath, originalContent: headContent, content: stagedContent, config });
-      results.push({ filePath, result });
-      if (!result.passed) allPassed = false;
-    }
-
-    if (asJson) {
-      console.log(JSON.stringify({ passed: allPassed, filesChecked: files.length, results }, null, 2));
-    } else {
-      for (const item of results) {
-        console.log(formatVerdictText(item.filePath, item.result));
-      }
-    }
-    return allPassed ? 0 : 1;
   }
 
   if (command === 'init-hooks') {

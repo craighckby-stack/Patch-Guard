@@ -36,42 +36,20 @@ runs:
       run: |
         node "${{ github.action_path }}/dist/cli.js" verify
 
-    - name: Validate changed files against base branch
+    - name: Validate changes against the base commit
       shell: bash
+      env:
+        CLI: ${{ github.action_path }}/dist/cli.js
+        BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+        STRICT: ${{ inputs.strict-reward-hacking }}
+        CONFIG: ${{ inputs.config }}
       run: |
         set -euo pipefail
-        CLI="${{ github.action_path }}/dist/cli.js"
-        BASE_REF="${{ github.base_ref || '' }}"
-        if [ -n "$BASE_REF" ] && git rev-parse --verify "origin/${BASE_REF}" >/dev/null 2>&1; then
-          RANGE="origin/${BASE_REF}...HEAD"
-          SHOW_REF="origin/${BASE_REF}"
-        elif git rev-parse --verify "HEAD~1" >/dev/null 2>&1; then
-          RANGE="HEAD~1...HEAD"
-          SHOW_REF="HEAD~1"
-        else
-          echo "No parent commit to diff against."
-          exit 0
-        fi
-
         ARGS=()
-        if [ "${{ inputs.strict-reward-hacking }}" = "true" ]; then
-          ARGS+=(--strict-reward-hacking)
+        if [ "$STRICT" = "true" ]; then ARGS+=(--strict-reward-hacking); fi
+        if [ -n "$CONFIG" ]; then ARGS+=(--config "$CONFIG"); fi
+        if [ -z "$BASE_SHA" ] || ! git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null; then
+          echo "::error::Base commit unavailable. Use actions/checkout with fetch-depth: 0."
+          exit 2
         fi
-        if [ -n "${{ inputs.config }}" ]; then
-          ARGS+=(--config "${{ inputs.config }}")
-        fi
-
-        TMP_BASE="$(mktemp)"
-        trap 'rm -f "$TMP_BASE"' EXIT
-        FAILED=0
-
-        while IFS= read -r -d '' FILE; do
-          echo "Checking $FILE"
-          if git show "${SHOW_REF}:${FILE}" > "$TMP_BASE" 2>/dev/null; then
-            node "$CLI" diff "$TMP_BASE" "$FILE" --path "$FILE" "${ARGS[@]}" || FAILED=1
-          else
-            node "$CLI" check "$FILE" --path "$FILE" "${ARGS[@]}" || FAILED=1
-          fi
-        done < <(git diff -z --name-only --diff-filter=ACM "$RANGE")
-
-        exit "$FAILED"
+        node "$CLI" range "$BASE_SHA" "${ARGS[@]}"

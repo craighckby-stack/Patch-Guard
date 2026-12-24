@@ -7,6 +7,7 @@
 import { evaluateAstDiff } from './ast-diff-gate.js';
 import { evaluateCommitHygiene } from './commit-guard.js';
 import { mergeConfig } from './config.js';
+import { findControlViolations } from './control-guard.js';
 import { createEmptyHazards, hasSyntheticProbeMarkers, triageMutation } from './mutation-guard.js';
 import { assertNotProtected } from './path-guard.js';
 import { scanCodeForSecrets } from './secret-scan.js';
@@ -59,6 +60,18 @@ export function validatePatch(input: PatchValidationInput): PatchValidationResul
   }
 
   const sanitizedPath = pathCheck.sanitizedPath;
+
+  // 1b. Control file & protected package.json scripts gate
+  const controlReasons = input.allowControlChanges
+    ? []
+    : findControlViolations(sanitizedPath, baseline, input.content);
+  checks.push({
+    gate: 'control',
+    passed: controlReasons.length === 0,
+    reasons: controlReasons,
+    warnings: [],
+  });
+  reasons.push(...controlReasons);
 
   // 2. Commit hygiene (.gitignore rules, duplicate JSDoc spam, synthetic probe markers)
   const commitCheck = evaluateCommitHygiene(sanitizedPath, baseline, input.content);

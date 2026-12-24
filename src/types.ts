@@ -63,7 +63,7 @@ export interface MutationGuardResult {
 }
 
 export interface GateCheckSummary {
-  gate: 'path' | 'secrets' | 'structure' | 'ast' | 'commit' | 'mutation';
+  gate: 'path' | 'control' | 'secrets' | 'structure' | 'ast' | 'commit' | 'mutation';
   passed: boolean;
   reasons: string[];
   warnings: string[];
@@ -97,6 +97,8 @@ export interface PatchValidationInput {
   requireExisting?: boolean;
   policy?: PolicyMode;
   config?: PatchguardConfig;
+  /** Human-only override permitting edits to control files and protected scripts. Never accepted from config files. */
+  allowControlChanges?: boolean;
 }
 
 export interface PatchValidationResult {

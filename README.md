@@ -95,6 +95,14 @@ if (!verdict.passed) {
 
 ---
 
+## Deletions, renames and control files
+
+`patchguard staged` and `patchguard range <base>` check every change type. These are blocked unless a human passes `--allow-control-changes` (or sets `PATCHGUARD_ALLOW_CONTROL_CHANGES=1`): deleting a test or renaming it out of the suite; editing patchguard config, workflows or `action.yml`; changing or removing existing test, lint, build or type-check scripts.
+
+A local hook can be skipped by whoever runs it. To enforce this, run it in CI (checkout with `fetch-depth: 0`) and protect the branch and workflow files.
+
+---
+
 ## Configuration (`patchguard.json` or `.patchguardrc.json`)
 
 ```json

@@ -8,6 +8,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import readline from 'node:readline';
+import { resolveConfinedPath } from './path-guard.js';
 import { scanCodeForSecrets } from './secret-scan.js';
 import { runSelfTest } from './selftest.js';
 import type { PatchguardConfig } from './types.js';
@@ -93,7 +94,11 @@ function handleToolCall(name: string, args: Record<string, unknown>): {
     if (name === 'validate_patch') {
       const filePath = typeof args.filePath === 'string' ? args.filePath : '';
       const content = typeof args.content === 'string' ? args.content : '';
-      const originalContent = typeof args.originalContent === 'string' ? args.originalContent : '';
+      let originalContent = typeof args.originalContent === 'string' ? args.originalContent : '';
+      const confined = resolveConfinedPath(process.cwd(), filePath);
+      if (confined && fs.existsSync(confined) && fs.statSync(confined).isFile()) {
+        originalContent = fs.readFileSync(confined, 'utf8');
+      }
       const config: PatchguardConfig = {
         strictRewardHacking: args.strictRewardHacking === true,
         requireExisting: args.requireExisting === true,
@@ -126,6 +131,7 @@ function handleToolCall(name: string, args: Record<string, unknown>): {
         filePath,
         content,
         config: { strictRewardHacking: args.strictRewardHacking === true },
+        allowControlChanges: true,
       });
       return {
         content: [{ type: 'text', text: JSON.stringify(verdict, null, 2) }],
