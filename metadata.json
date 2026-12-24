@@ -1,7 +1,7 @@
 {
   "name": "patchguard",
   "id": "patchguard",
-  "version": "1.0.0",
+  "version": "1.0.2",
   "description": "100% deterministic, offline patch & commit firewall for LLM coding agents, CI pipelines, and Git hooks. Zero LLM calls, zero network requests, zero databases.",
   "architecture": {
     "type": "deterministic-patch-firewall",

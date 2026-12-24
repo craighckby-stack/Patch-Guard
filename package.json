@@ -1,6 +1,6 @@
 {
   "name": "@craighckby-stack/patchguard",
-  "version": "1.0.0",
+  "version": "1.0.2",
   "type": "module",
   "license": "MIT",
   "description": "100% deterministic, offline patch & commit firewall for LLM coding agents, CI pipelines, and Git hooks.",

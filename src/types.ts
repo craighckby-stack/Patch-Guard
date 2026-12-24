@@ -83,7 +83,7 @@ export interface PatchguardConfig {
   strictReplication?: boolean;
   /** Require baseline originalContent when validating edits to existing files. */
   requireExisting?: boolean;
-  /** Glob, prefix, or repo-relative paths exempt from content rules (control-file and secret checks still apply). */
+  /** Glob, prefix, or repo-relative paths for generated data whose size, header, and tag checks are skipped (control-file, secret, test-integrity, and code-security checks still apply). */
   ignorePaths?: string[];
   /** Evaluation policy profile ('remote' for target repos, 'self' for self-modifying agents). */
   policy?: PolicyMode;

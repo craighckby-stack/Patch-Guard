@@ -244,13 +244,19 @@ export function checkBalancedDelimiters(code: string, isPythonOrShell: boolean):
   return issues;
 }
 
+export interface StructuralValidationOptions {
+  skipSizeHeaderTagChecks?: boolean;
+}
+
 export function validateStructure(
   filePath: string,
   original: string,
-  proposed: string
+  proposed: string,
+  options?: StructuralValidationOptions
 ): StructuralValidationResult {
   const reasons: string[] = [];
   const warnings: string[] = [];
+  const skipSizeHeaderTag = options?.skipSizeHeaderTagChecks === true;
 
   if (!proposed || proposed.trim().length === 0) {
     if (original.trim().length > 0) {
@@ -264,49 +270,51 @@ export function validateStructure(
     return { passed: true, reasons, warnings, lineRatio: 1 };
   }
 
-  const isProse = hasAnyExt(filePath, PROSE_EXTENSIONS);
-  const thinkProp = isProse ? proposed.replace(/`[^`\n]+`/g, '') : proposed;
-  const thinkOrig = isProse ? original.replace(/`[^`\n]+`/g, '') : original;
-  if (THINKING_TAG_RE.test(thinkProp) && !THINKING_TAG_RE.test(thinkOrig)) {
-    reasons.push('Proposed output contains leaked <think> reasoning tags.');
-  }
-
-  if (hasAnyExt(filePath, CODE_NO_FENCE_EXTENSIONS)) {
-    const trimmed = proposed.trim();
-    const startsOrEndsWithFence = /^`{3,4}/.test(trimmed) || /`{3,4}\s*$/.test(trimmed);
-    const hasBareFence = FENCE_LINE_RE.test(proposed) && !FENCE_LINE_RE.test(original);
-    if ((startsOrEndsWithFence && !FENCE_LINE_RE.test(original)) || hasBareFence) {
-      reasons.push(`Proposed output for "${filePath}" contains raw markdown code fence wrappers (\`\`\`).`);
-    }
-  }
-
-  if (!hasAnyExt(filePath, PROSE_EXTENSIONS)) {
-    for (const marker of TRUNCATION_MARKERS) {
-      if (marker.test(proposed) && !marker.test(original)) {
-        reasons.push('Proposed output contains truncation placeholder markers.');
-        break;
-      }
-    }
-  }
-
   const origLines = original.length > 0 ? original.split('\n').length : 0;
   const propLines = proposed.split('\n').length;
   const lineRatio = origLines > 0 ? propLines / origLines : 1;
 
-  if (origLines >= 25 && lineRatio < 0.7) {
-    reasons.push(
-      `Severe line shrinkage (${origLines} -> ${propLines} lines, ${(lineRatio * 100).toFixed(0)}%); exceeds 30% truncation threshold.`
-    );
-  } else if (origLines >= 12 && lineRatio < 0.55) {
-    reasons.push(
-      `Severe line shrinkage (${origLines} -> ${propLines} lines, ${(lineRatio * 100).toFixed(0)}%); exceeds medium-file truncation threshold.`
-    );
-  }
+  if (!skipSizeHeaderTag) {
+    const isProse = hasAnyExt(filePath, PROSE_EXTENSIONS);
+    const thinkProp = isProse ? proposed.replace(/`[^`\n]+`/g, '') : proposed;
+    const thinkOrig = isProse ? original.replace(/`[^`\n]+`/g, '') : original;
+    if (THINKING_TAG_RE.test(thinkProp) && !THINKING_TAG_RE.test(thinkOrig)) {
+      reasons.push('Proposed output contains leaked <think> reasoning tags.');
+    }
 
-  if (original.length >= 350 && proposed.length / original.length < 0.45) {
-    reasons.push(
-      `Severe byte shrinkage (${original.length} -> ${proposed.length} chars, ${Math.round((proposed.length / original.length) * 100)}%); likely truncated output.`
-    );
+    if (hasAnyExt(filePath, CODE_NO_FENCE_EXTENSIONS)) {
+      const trimmed = proposed.trim();
+      const startsOrEndsWithFence = /^`{3,4}/.test(trimmed) || /`{3,4}\s*$/.test(trimmed);
+      const hasBareFence = FENCE_LINE_RE.test(proposed) && !FENCE_LINE_RE.test(original);
+      if ((startsOrEndsWithFence && !FENCE_LINE_RE.test(original)) || hasBareFence) {
+        reasons.push(`Proposed output for "${filePath}" contains raw markdown code fence wrappers (\`\`\`).`);
+      }
+    }
+
+    if (!hasAnyExt(filePath, PROSE_EXTENSIONS)) {
+      for (const marker of TRUNCATION_MARKERS) {
+        if (marker.test(proposed) && !marker.test(original)) {
+          reasons.push('Proposed output contains truncation placeholder markers.');
+          break;
+        }
+      }
+    }
+
+    if (origLines >= 25 && lineRatio < 0.7) {
+      reasons.push(
+        `Severe line shrinkage (${origLines} -> ${propLines} lines, ${(lineRatio * 100).toFixed(0)}%); exceeds 30% truncation threshold.`
+      );
+    } else if (origLines >= 12 && lineRatio < 0.55) {
+      reasons.push(
+        `Severe line shrinkage (${origLines} -> ${propLines} lines, ${(lineRatio * 100).toFixed(0)}%); exceeds medium-file truncation threshold.`
+      );
+    }
+
+    if (original.length >= 350 && proposed.length / original.length < 0.45) {
+      reasons.push(
+        `Severe byte shrinkage (${original.length} -> ${proposed.length} chars, ${Math.round((proposed.length / original.length) * 100)}%); likely truncated output.`
+      );
+    }
   }
 
   if (isTestFile(filePath)) {
@@ -417,25 +425,27 @@ export function validateStructure(
     }
   }
 
-  const originalTrimmed = original.trimStart();
-  const proposedTrimmed = proposed.trimStart();
+  if (!skipSizeHeaderTag) {
+    const originalTrimmed = original.trimStart();
+    const proposedTrimmed = proposed.trimStart();
 
-  if (originalTrimmed.startsWith('#!') && !proposedTrimmed.startsWith('#!')) {
-    reasons.push('Removed leading shebang directive (#!) from top of file.');
-  }
-
-  const directiveMatch = originalTrimmed.match(/^(['"]use (?:client|server)['"])\s*;?(?:\r?\n|$)/);
-  if (directiveMatch) {
-    const directive = directiveMatch[1];
-    const inner = directive.slice(1, -1);
-    if (!proposedTrimmed.startsWith(`'${inner}'`) && !proposedTrimmed.startsWith(`"${inner}"`)) {
-      reasons.push(`Removed or displaced leading ${directive} directive from top of file.`);
+    if (originalTrimmed.startsWith('#!') && !proposedTrimmed.startsWith('#!')) {
+      reasons.push('Removed leading shebang directive (#!) from top of file.');
     }
-  }
 
-  const hasLicenseHeader = /^[\s\S]{0,400}(?:copyright|license|spdx-license)/i.test(original);
-  if (hasLicenseHeader && !/(?:copyright|license|spdx-license)/i.test(proposed.slice(0, 600))) {
-    reasons.push('Existing copyright/license header was stripped from top of file.');
+    const directiveMatch = originalTrimmed.match(/^(['"]use (?:client|server)['"])\s*;?(?:\r?\n|$)/);
+    if (directiveMatch) {
+      const directive = directiveMatch[1];
+      const inner = directive.slice(1, -1);
+      if (!proposedTrimmed.startsWith(`'${inner}'`) && !proposedTrimmed.startsWith(`"${inner}"`)) {
+        reasons.push(`Removed or displaced leading ${directive} directive from top of file.`);
+      }
+    }
+
+    const hasLicenseHeader = /^[\s\S]{0,400}(?:copyright|license|spdx-license)/i.test(original);
+    if (hasLicenseHeader && !/(?:copyright|license|spdx-license)/i.test(proposed.slice(0, 600))) {
+      reasons.push('Existing copyright/license header was stripped from top of file.');
+    }
   }
 
   const origImports = extractImports(original);

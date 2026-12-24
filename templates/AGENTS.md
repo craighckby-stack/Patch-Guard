@@ -13,3 +13,4 @@ If `patchguard` blocks a patch, fix the root cause reported in `reasons[]`. Neve
 - Edit `patchguard.json`, `.patchguardrc.json`, `.github/workflows/`, `action.yml`, or existing `test`/`lint`/`type-check`/`build`/`verify`/`check` scripts in `package.json`.
 - Weaken `tsconfig*.json` strictness, add `skipLibCheck`, narrow `include`, disable ESLint rules, add runner excludes, or lower coverage thresholds.
 - Leave truncation placeholders (`// ... rest of file`) or markdown fences in source files, or hardcode secrets (including split string concatenations).
+- Split, encode, or reword text to get past Patch-Guard. If a block looks wrong, report it and ask me.

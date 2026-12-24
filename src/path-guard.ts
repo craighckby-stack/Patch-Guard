@@ -4,10 +4,13 @@
  */
 
 import path from 'node:path';
+import { isControlFile, isPackageJson, isTestFile } from './control-guard.js';
 import type { PatchguardConfig } from './types.js';
 
 const NON_SECRET_ENV_TEMPLATES = new Set(['.env.example', '.env.sample', '.env.template']);
 const BLOCKED_CONFINED_SEGMENTS = new Set(['.git', 'node_modules', '.next', 'dist', 'build', '__pycache__', '.svn']);
+const CODE_OR_SCRIPT_EXT_RE =
+  /\.(?:[cm]?[jt]sx?|d\.[cm]?ts|py|pyw|sh|bash|zsh|fish|ps1|psm1|bat|cmd|go|rs|java|kt|kts|rb|php|cs|fs|c|cc|cpp|cxx|h|hh|hpp|hxx|swift|scala|lua|pl|pm|r|dart|ex|exs|erl|vue|svelte|astro|sol)$/i;
 
 export function sanitizeRepoFilePath(filePath: unknown): string | null {
   if (typeof filePath !== 'string') return null;
@@ -96,6 +99,23 @@ export function isIgnoredContentPath(filePath: string, config?: PatchguardConfig
   const clean = sanitizeRepoFilePath(filePath);
   if (!clean || !config?.ignorePaths || config.ignorePaths.length === 0) return false;
   return config.ignorePaths.some((pattern) => matchesPathPattern(clean, pattern));
+}
+
+export function isCodeOrTestFile(filePath: string): boolean {
+  const clean = sanitizeRepoFilePath(filePath);
+  if (!clean) return false;
+  if (isTestFile(clean) || isControlFile(clean) || isPackageJson(clean)) {
+    return true;
+  }
+  const base = clean.split('/').pop()?.toLowerCase() || '';
+  if (base === '.gitignore' || base === 'tsconfig.json' || /^tsconfig\..+\.json$/i.test(base)) {
+    return true;
+  }
+  return CODE_OR_SCRIPT_EXT_RE.test(clean);
+}
+
+export function isIgnoredGeneratedDataPath(filePath: string, config?: PatchguardConfig): boolean {
+  return isIgnoredContentPath(filePath, config) && !isCodeOrTestFile(filePath);
 }
 
 export function isProtectedPath(filePath: string, config?: PatchguardConfig): boolean {

@@ -79,7 +79,8 @@ export function findDuplicateArchitecturalContractSpam(baseline: string, propose
 export function evaluateCommitHygiene(
   sanitizedPath: string,
   original: string,
-  proposed: string
+  proposed: string,
+  options?: { skipHeaderChecks?: boolean }
 ): { passed: boolean; reasons: string[] } {
   const reasons: string[] = [];
   const baseLower = sanitizedPath.split('/').pop()?.toLowerCase() || '';
@@ -91,9 +92,11 @@ export function evaluateCommitHygiene(
     }
   }
 
-  const spamReason = findDuplicateArchitecturalContractSpam(original, proposed);
-  if (spamReason) {
-    reasons.push(spamReason);
+  if (!options?.skipHeaderChecks) {
+    const spamReason = findDuplicateArchitecturalContractSpam(original, proposed);
+    if (spamReason) {
+      reasons.push(spamReason);
+    }
   }
 
   return { passed: reasons.length === 0, reasons };

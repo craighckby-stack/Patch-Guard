@@ -10,7 +10,7 @@ import { mergeConfig } from './config.js';
 import { findConfigLooseningViolations } from './config-guard.js';
 import { findControlViolations } from './control-guard.js';
 import { createEmptyHazards, detectConvergentMove, hasSyntheticProbeMarkers, triageMutation } from './mutation-guard.js';
-import { assertNotProtected, isIgnoredContentPath } from './path-guard.js';
+import { assertNotProtected, isIgnoredGeneratedDataPath } from './path-guard.js';
 import { scanCodeForSecrets, scanDiffForSecrets } from './secret-scan.js';
 import { validateStructure } from './structural-validator.js';
 import { evaluateTestGuard } from './test-guard.js';
@@ -83,22 +83,20 @@ export function validatePatch(input: PatchValidationInput): PatchValidationResul
   });
   reasons.push(...controlReasons);
 
-  const ignoreContentRules = isIgnoredContentPath(sanitizedPath, config);
+  const skipGeneratedDataSizeHeaderTag = isIgnoredGeneratedDataPath(sanitizedPath, config);
 
   // 2. Commit hygiene (.gitignore rules, duplicate JSDoc spam, optional synthetic probe markers)
-  if (ignoreContentRules) {
-    checks.push({ gate: 'commit', passed: true, reasons: [], warnings: [], skipped: true });
-  } else {
-    const commitCheck = evaluateCommitHygiene(sanitizedPath, baseline, input.content);
-    const commitReasons = [...commitCheck.reasons];
-    if (config.blockSyntheticProbeMarkers && hasSyntheticProbeMarkers(input.content)) {
-      commitReasons.push(
-        `Synthetic adversarial probe marker detected in "${sanitizedPath}"; strip _wen* / [WEN_ADVERSARIAL] artifacts before commit.`
-      );
-    }
-    checks.push({ gate: 'commit', passed: commitReasons.length === 0, reasons: commitReasons, warnings: [] });
-    reasons.push(...commitReasons);
+  const commitCheck = evaluateCommitHygiene(sanitizedPath, baseline, input.content, {
+    skipHeaderChecks: skipGeneratedDataSizeHeaderTag,
+  });
+  const commitReasons = [...commitCheck.reasons];
+  if (!skipGeneratedDataSizeHeaderTag && config.blockSyntheticProbeMarkers && hasSyntheticProbeMarkers(input.content)) {
+    commitReasons.push(
+      `Synthetic adversarial probe marker detected in "${sanitizedPath}"; strip _wen* / [WEN_ADVERSARIAL] artifacts before commit.`
+    );
   }
+  checks.push({ gate: 'commit', passed: commitReasons.length === 0, reasons: commitReasons, warnings: [] });
+  reasons.push(...commitReasons);
 
   // 3. Secret scan (always enforced even on ignorePaths; diff-aware when baseline exists)
   const secretCheck = hasBaseline
@@ -108,29 +106,10 @@ export function validatePatch(input: PatchValidationInput): PatchValidationResul
   checks.push({ gate: 'secrets', passed: secretCheck.passed, reasons: secretReasons, warnings: [] });
   reasons.push(...secretReasons);
 
-  if (ignoreContentRules) {
-    checks.push({ gate: 'structure', passed: true, reasons: [], warnings: [], skipped: true });
-    checks.push({ gate: 'ast', passed: true, reasons: [], warnings: [], skipped: true });
-    checks.push({ gate: 'mutation', passed: true, reasons: [], warnings: [], skipped: true });
-
-    return {
-      passed: reasons.length === 0,
-      sanitizedPath,
-      reasons,
-      warnings,
-      checks,
-      hazards: createEmptyHazards(),
-      metrics: {
-        lineRatio: 1,
-        structuralDriftScore: 0,
-        secretFindingsCount: secretCheck.findings.length,
-        syntaxErrorCount: 0,
-      },
-    };
-  }
-
-  // 4. Structural integrity & hollowed-out test checks
-  const structCheck = validateStructure(sanitizedPath, baseline, input.content);
+  // 4. Structural integrity & hollowed-out test checks (ignorePaths skips only size/header/tag checks on generated data)
+  const structCheck = validateStructure(sanitizedPath, baseline, input.content, {
+    skipSizeHeaderTagChecks: skipGeneratedDataSizeHeaderTag,
+  });
   const testGuard = evaluateTestGuard(sanitizedPath, baseline, input.content);
   const structReasons = [...structCheck.reasons, ...testGuard.reasons];
   const structWarnings = [...structCheck.warnings, ...testGuard.warnings];
