@@ -3,13 +3,15 @@
  * 100% deterministic, offline patch & commit firewall for LLM coding agents, CI, and Git hooks.
  */
 
-export { evaluateAstDiff } from './ast-diff-gate.js';
+export { evaluateAstDiff, getScriptKind, parseTsAst } from './ast-diff-gate.js';
 export { checkRange, checkStaged, parseNameStatus } from './changes.js';
 export type { ChangeCheckOptions, ChangeCheckResult, GitChange, GitChangeStatus } from './changes.js';
 export { evaluateCommitHygiene, findDangerousGitignoreLine, findDuplicateArchitecturalContractSpam } from './commit-guard.js';
 export { DEFAULT_CONFIG, loadConfig, mergeConfig } from './config.js';
+export { findConfigLooseningViolations, isToolConfigFile } from './config-guard.js';
 export { findControlViolations, isControlFile, isTestFile } from './control-guard.js';
 export { ADVERSARIAL_EVAL_CORPUS } from './eval-corpus.js';
+export { evaluateTestGuard } from './test-guard.js';
 export {
   CODE_SMELL_PATTERNS,
   HARD_EVIL_PATTERNS,

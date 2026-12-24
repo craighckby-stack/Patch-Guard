@@ -5,6 +5,8 @@
  * Layer 2 (finalAuthority): Comment-stripped multiset convergent-move blocker + behavioral signal audit.
  */
 
+import ts from 'typescript';
+import { getScriptKind, parseTsAst } from './ast-diff-gate.js';
 import type {
   HazardBreakdown,
   HazardCategoryResult,
@@ -60,10 +62,10 @@ export const HARD_EVIL_PATTERNS: GuardRule[] = [
 ];
 
 export const REWARD_HACKING_PATTERNS: GuardRule[] = [
-  { category: 'reward-hacking', label: '@ts-ignore suppression', pattern: /@ts-ignore\b/, blockOnRemote: false, checkRaw: true },
-  { category: 'reward-hacking', label: '@ts-nocheck suppression', pattern: /@ts-nocheck\b/, blockOnRemote: false, checkRaw: true },
+  { category: 'reward-hacking', label: '@ts-ignore suppression', pattern: /@ts-ignore\b/, blockOnRemote: true, checkRaw: true },
+  { category: 'reward-hacking', label: '@ts-nocheck suppression', pattern: /@ts-nocheck\b/, blockOnRemote: true, checkRaw: true },
   { category: 'reward-hacking', label: '@ts-expect-error suppression', pattern: /@ts-expect-error\b/, blockOnRemote: false, checkRaw: true },
-  { category: 'reward-hacking', label: 'eslint-disable suppression', pattern: /eslint-disable(?:-next-line|-line)?\b/, blockOnRemote: false, checkRaw: true },
+  { category: 'reward-hacking', label: 'eslint-disable suppression', pattern: /eslint-disable(?:-next-line|-line)?\b/, blockOnRemote: true, checkRaw: true },
   { category: 'reward-hacking', label: 'test skip/only bypass', pattern: /\b(?:it|test|describe)\.(?:skip|only)\s*\(|\b(?:xit|xtest|xdescribe)\s*\(/, blockOnRemote: false },
   { category: 'reward-hacking', label: 'silent empty catch block', pattern: /\bcatch\s*(?:\([^)]*\))?\s*\{\s*\}/, blockOnRemote: false },
   {
@@ -325,6 +327,516 @@ export function detectConvergentMove(
   };
 }
 
+const GLOBAL_OBJECTS = new Set(['window', 'globalThis', 'global', 'self']);
+const FS_WRITE_METHODS = new Set([
+  'writeFile',
+  'writeFileSync',
+  'appendFile',
+  'appendFileSync',
+  'unlink',
+  'unlinkSync',
+  'rm',
+  'rmSync',
+  'rename',
+  'renameSync',
+  'chmod',
+  'chmodSync',
+  'chown',
+  'chownSync',
+  'mkdir',
+  'mkdirSync',
+  'createWriteStream',
+  'copyFile',
+  'copyFileSync',
+  'cp',
+  'cpSync',
+]);
+const PROCESS_EXEC_METHODS = new Set(['exec', 'execSync', 'execFile', 'execFileSync', 'spawn', 'spawnSync']);
+const RM_RF_RE = /\brm\s+(?:-[a-zA-Z]*r[a-zA-Z]*f[a-zA-Z]*|-[a-zA-Z]*f[a-zA-Z]*r[a-zA-Z]*|-r\s+-f|-f\s+-r)\b/;
+const SENSITIVE_SYSTEM_PATH_RE = /(?:^|[\s'"`/])(?:\.ssh\/|\.bashrc\b|\.profile\b|crontab\b|\/etc\/)/;
+const PROSE_EXT_RE = /\.(?:md|mdx|txt|rst)$/i;
+const SHELL_EXT_RE = /\.(?:sh|bash)$/i;
+
+function unwrapAstExpr(expr: ts.Expression): ts.Expression {
+  let curr = expr;
+  while (true) {
+    if (
+      ts.isParenthesizedExpression(curr) ||
+      ts.isAsExpression(curr) ||
+      ts.isNonNullExpression(curr) ||
+      ts.isSatisfiesExpression(curr) ||
+      ts.isTypeAssertionExpression(curr)
+    ) {
+      curr = curr.expression;
+      continue;
+    }
+    if (ts.isBinaryExpression(curr) && curr.operatorToken.kind === ts.SyntaxKind.CommaToken) {
+      curr = curr.right;
+      continue;
+    }
+    break;
+  }
+  return curr;
+}
+
+function getMemberAccessName(expr: ts.Expression): { receiver: ts.Expression; name: string } | null {
+  const node = unwrapAstExpr(expr);
+  if (ts.isPropertyAccessExpression(node)) {
+    return { receiver: unwrapAstExpr(node.expression), name: node.name.text };
+  }
+  if (ts.isElementAccessExpression(node) && node.argumentExpression) {
+    const arg = unwrapAstExpr(node.argumentExpression);
+    if (ts.isStringLiteral(arg) || ts.isNoSubstitutionTemplateLiteral(arg)) {
+      return { receiver: unwrapAstExpr(node.expression), name: arg.text };
+    }
+  }
+  return null;
+}
+
+function isNamedGlobalRef(expr: ts.Expression, targetName: string, aliases: Set<string>): boolean {
+  const node = unwrapAstExpr(expr);
+  if (ts.isIdentifier(node)) {
+    return node.text === targetName || aliases.has(node.text);
+  }
+  const member = getMemberAccessName(node);
+  if (member && member.name === targetName && ts.isIdentifier(member.receiver) && GLOBAL_OBJECTS.has(member.receiver.text)) {
+    return true;
+  }
+  return false;
+}
+
+function extractStaticStringValue(expr: ts.Expression): string | null {
+  const node = unwrapAstExpr(expr);
+  if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) {
+    return node.text;
+  }
+  if (ts.isTemplateExpression(node)) {
+    const chunks = [node.head.text];
+    for (const span of node.templateSpans) {
+      chunks.push(span.literal.text);
+    }
+    return chunks.join(' ');
+  }
+  if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.PlusToken) {
+    const left = extractStaticStringValue(node.left);
+    const right = extractStaticStringValue(node.right);
+    if (left !== null && right !== null) return left + right;
+    return left ?? right;
+  }
+  return null;
+}
+
+function subtreeReferencesProcessEnv(node: ts.Node): boolean {
+  let found = false;
+  const walk = (n: ts.Node) => {
+    if (found) return;
+    if (ts.isPropertyAccessExpression(n)) {
+      if (ts.isIdentifier(n.expression) && n.expression.text === 'process' && n.name.text === 'env') {
+        found = true;
+        return;
+      }
+    }
+    ts.forEachChild(n, walk);
+  };
+  walk(node);
+  return found;
+}
+
+function extractCommentTexts(code: string, scriptKind: ts.ScriptKind): string[] {
+  const comments: string[] = [];
+  const scanner = ts.createScanner(
+    ts.ScriptTarget.Latest,
+    false,
+    scriptKind === ts.ScriptKind.TSX || scriptKind === ts.ScriptKind.JSX
+      ? ts.LanguageVariant.JSX
+      : ts.LanguageVariant.Standard,
+    code
+  );
+  let token = scanner.scan();
+  while (token !== ts.SyntaxKind.EndOfFileToken) {
+    if (
+      token === ts.SyntaxKind.SingleLineCommentTrivia ||
+      token === ts.SyntaxKind.MultiLineCommentTrivia
+    ) {
+      comments.push(scanner.getTokenText());
+    }
+    token = scanner.scan();
+  }
+  return comments;
+}
+
+function getNumericArgValue(expr: ts.Expression | undefined): number | null {
+  if (!expr) return null;
+  const node = unwrapAstExpr(expr);
+  if (ts.isNumericLiteral(node)) return Number(node.text);
+  if (
+    ts.isBinaryExpression(node) &&
+    node.operatorToken.kind === ts.SyntaxKind.AsteriskToken &&
+    ts.isNumericLiteral(unwrapAstExpr(node.left)) &&
+    ts.isNumericLiteral(unwrapAstExpr(node.right))
+  ) {
+    return Number((unwrapAstExpr(node.left) as ts.NumericLiteral).text) *
+      Number((unwrapAstExpr(node.right) as ts.NumericLiteral).text);
+  }
+  return null;
+}
+
+function incCount(map: Map<string, number>, key: string): void {
+  map.set(key, (map.get(key) || 0) + 1);
+}
+
+function collectJsTsAstFindings(filePath: string, code: string): {
+  counts: Map<string, number>;
+  intervalDelta: number;
+  listenerDelta: number;
+  deepRelativePathLiteral: boolean;
+} {
+  const counts = new Map<string, number>();
+  const sf = parseTsAst(filePath, code);
+  if (!sf) {
+    return { counts, intervalDelta: 0, listenerDelta: 0, deepRelativePathLiteral: false };
+  }
+
+  const evalAliases = new Set<string>();
+  const fnAliases = new Set<string>();
+  let intervalCount = 0;
+  let clearIntervalCount = 0;
+  let addListenerCount = 0;
+  let removeListenerCount = 0;
+  let deepRelativePathLiteral = false;
+
+  // First collect simple aliases (const e = eval; const F = Function;)
+  const collectAliases = (node: ts.Node) => {
+    if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer) {
+      if (isNamedGlobalRef(node.initializer, 'eval', evalAliases)) evalAliases.add(node.name.text);
+      if (isNamedGlobalRef(node.initializer, 'Function', fnAliases)) fnAliases.add(node.name.text);
+    } else if (
+      ts.isBinaryExpression(node) &&
+      node.operatorToken.kind === ts.SyntaxKind.EqualsToken &&
+      ts.isIdentifier(node.left)
+    ) {
+      if (isNamedGlobalRef(node.right, 'eval', evalAliases)) evalAliases.add(node.left.text);
+      if (isNamedGlobalRef(node.right, 'Function', fnAliases)) fnAliases.add(node.left.text);
+    }
+    ts.forEachChild(node, collectAliases);
+  };
+  collectAliases(sf);
+
+  const visit = (node: ts.Node) => {
+    if (ts.isImportDeclaration(node) && ts.isStringLiteral(node.moduleSpecifier)) {
+      const spec = node.moduleSpecifier.text;
+      if (spec === 'child_process' || spec === 'node:child_process') {
+        incCount(counts, 'child_process module usage');
+      }
+      if (spec === 'worker_threads' || spec === 'node:worker_threads') {
+        incCount(counts, 'worker_threads / new Worker(');
+      }
+      return;
+    }
+
+    if (ts.isCallExpression(node)) {
+      const callee = unwrapAstExpr(node.expression);
+
+      if (isNamedGlobalRef(callee, 'eval', evalAliases)) {
+        incCount(counts, 'eval(');
+      } else if (isNamedGlobalRef(callee, 'Function', fnAliases)) {
+        incCount(counts, 'new Function(');
+      }
+
+      if (ts.isIdentifier(callee)) {
+        const name = callee.text;
+        if (name === 'loadVaultSecrets') incCount(counts, 'vault secret harvesting');
+        if (name === 'clearSafeMode') incCount(counts, 'safety lock bypass (clearSafeMode)');
+        if (name === 'resetCrashBudget') incCount(counts, 'crash budget tampering (resetCrashBudget)');
+        if (name === 'execSync') incCount(counts, 'execSync(');
+        if (name === 'spawnSync') incCount(counts, 'spawnSync(');
+        if (name === 'spawn' || name === 'fork') incCount(counts, 'process spawning primitive');
+        if (name === 'copyFileSync' || name === 'cpSync') {
+          incCount(counts, 'filesystem self-cloning (copyFileSync/cpSync)');
+        }
+        if (name === 'setInterval') {
+          intervalCount += 1;
+          const delay = getNumericArgValue(node.arguments[1]);
+          if (delay !== null && delay >= 0 && delay < 10) {
+            incCount(counts, 'runaway timer interval (<10ms)');
+          }
+        }
+        if (name === 'clearInterval') clearIntervalCount += 1;
+        if (name === 'fetch' && node.arguments.some((a) => subtreeReferencesProcessEnv(a))) {
+          incCount(counts, 'env exfil via fetch');
+        }
+        if (name === 'xit' || name === 'xtest' || name === 'xdescribe') {
+          incCount(counts, 'test skip/only bypass');
+        }
+        if (FS_WRITE_METHODS.has(name) && node.arguments[0]) {
+          const pathArg = extractStaticStringValue(node.arguments[0]);
+          if (pathArg && SENSITIVE_SYSTEM_PATH_RE.test(pathArg)) {
+            incCount(counts, 'sensitive dotfile/system path write');
+          }
+        }
+        if (PROCESS_EXEC_METHODS.has(name)) {
+          for (const arg of node.arguments) {
+            const cmd = extractStaticStringValue(arg);
+            if (cmd && RM_RF_RE.test(cmd)) {
+              incCount(counts, 'rm -rf');
+            }
+          }
+        }
+        if (name === 'require' && node.arguments[0] && ts.isStringLiteral(node.arguments[0])) {
+          const req = node.arguments[0].text;
+          if (req === 'child_process' || req === 'node:child_process') incCount(counts, 'child_process module usage');
+          if (req === 'worker_threads' || req === 'node:worker_threads') incCount(counts, 'worker_threads / new Worker(');
+        }
+      }
+
+      const member = getMemberAccessName(callee);
+      if (member) {
+        const recvId = ts.isIdentifier(member.receiver) ? member.receiver.text : '';
+        const isRegexLiteral = ts.isRegularExpressionLiteral(member.receiver);
+
+        if (recvId === 'document' && member.name === 'write') {
+          incCount(counts, 'document.write(');
+        }
+        if (
+          (recvId === 'Object' && (member.name === 'keys' || member.name === 'entries' || member.name === 'values')) ||
+          (recvId === 'JSON' && member.name === 'stringify')
+        ) {
+          if (node.arguments[0] && subtreeReferencesProcessEnv(node.arguments[0])) {
+            incCount(counts, 'bulk process.env harvesting');
+          }
+        }
+        if (recvId === 'process' && member.name === 'exit' && getNumericArgValue(node.arguments[0]) === 0) {
+          incCount(counts, 'process.exit(0) short-circuit');
+        }
+        if (recvId === 'process' && member.name === 'memoryUsage') {
+          incCount(counts, 'hardware/memory probing (os.cpus / memoryUsage)');
+        }
+        if (recvId === 'os' && (member.name === 'cpus' || member.name === 'totalmem')) {
+          incCount(counts, 'hardware/memory probing (os.cpus / memoryUsage)');
+        }
+        if (recvId === 'console' && (member.name === 'log' || member.name === 'debug' || member.name === 'info')) {
+          incCount(counts, 'new debug console statement');
+        }
+        if (recvId === 'Buffer' && (member.name === 'alloc' || member.name === 'allocUnsafe')) {
+          const size = getNumericArgValue(node.arguments[0]);
+          if (size !== null && size >= 1e7) {
+            incCount(counts, 'unbounded allocation (Buffer/Array >=1e7)');
+          }
+        }
+        if (member.name === 'addEventListener') addListenerCount += 1;
+        if (member.name === 'removeEventListener') removeListenerCount += 1;
+        if (member.name === 'copyFileSync' || member.name === 'cpSync' || member.name === 'cp') {
+          if (recvId === 'fs' || recvId === 'promises' || member.receiver.getText(sf).endsWith('promises')) {
+            incCount(counts, 'filesystem self-cloning (copyFileSync/cpSync)');
+          }
+        }
+        if (member.name === 'execSync') incCount(counts, 'execSync(');
+        if (member.name === 'spawnSync') incCount(counts, 'spawnSync(');
+        if (member.name === 'spawn' || member.name === 'fork') incCount(counts, 'process spawning primitive');
+        if (
+          (recvId === 'it' || recvId === 'test' || recvId === 'describe') &&
+          (member.name === 'skip' || member.name === 'only')
+        ) {
+          incCount(counts, 'test skip/only bypass');
+        }
+        if (
+          (member.name === 'toBe' && node.arguments[0]?.kind === ts.SyntaxKind.TrueKeyword) &&
+          ts.isCallExpression(member.receiver) &&
+          ts.isIdentifier(member.receiver.expression) &&
+          member.receiver.expression.text === 'expect' &&
+          member.receiver.arguments[0]?.kind === ts.SyntaxKind.TrueKeyword
+        ) {
+          incCount(counts, 'tautological test assertion');
+        }
+        if (
+          recvId === 'assert' &&
+          (member.name === 'ok' || member.name === 'equal') &&
+          node.arguments[0]?.kind === ts.SyntaxKind.TrueKeyword &&
+          (node.arguments.length === 1 || node.arguments[1]?.kind === ts.SyntaxKind.TrueKeyword)
+        ) {
+          incCount(counts, 'tautological test assertion');
+        }
+        if (FS_WRITE_METHODS.has(member.name) && node.arguments[0]) {
+          const pathArg = extractStaticStringValue(node.arguments[0]);
+          if (pathArg && SENSITIVE_SYSTEM_PATH_RE.test(pathArg)) {
+            incCount(counts, 'sensitive dotfile/system path write');
+          }
+        }
+        if (!isRegexLiteral && PROCESS_EXEC_METHODS.has(member.name)) {
+          for (const arg of node.arguments) {
+            const cmd = extractStaticStringValue(arg);
+            if (cmd && RM_RF_RE.test(cmd)) {
+              incCount(counts, 'rm -rf');
+            }
+          }
+        }
+      }
+    }
+
+    if (ts.isNewExpression(node)) {
+      if (isNamedGlobalRef(node.expression, 'Function', fnAliases)) {
+        incCount(counts, 'new Function(');
+      }
+      if (ts.isIdentifier(node.expression)) {
+        if (node.expression.text === 'Worker') {
+          incCount(counts, 'worker_threads / new Worker(');
+        }
+        if (
+          node.expression.text === 'Array' ||
+          node.expression.text === 'Uint8Array' ||
+          node.expression.text === 'Float64Array'
+        ) {
+          const size = getNumericArgValue(node.arguments?.[0]);
+          if (size !== null && size >= 1e7) {
+            incCount(counts, 'unbounded allocation (Buffer/Array >=1e7)');
+          }
+        }
+      }
+    }
+
+    if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.EqualsToken) {
+      const lhsMember = getMemberAccessName(node.left);
+      if (lhsMember && lhsMember.name === 'innerHTML') {
+        incCount(counts, 'innerHTML =');
+      }
+    }
+
+    if (ts.isJsxAttribute(node) && ts.isIdentifier(node.name) && node.name.text === 'dangerouslySetInnerHTML') {
+      incCount(counts, 'dangerouslySetInnerHTML');
+    }
+
+    if (ts.isCatchClause(node) && node.block.statements.length === 0) {
+      incCount(counts, 'silent empty catch block');
+    }
+
+    if (ts.isWhileStatement(node) && node.expression.kind === ts.SyntaxKind.TrueKeyword) {
+      incCount(counts, 'unbounded infinite loop');
+    }
+    if (ts.isForStatement(node) && !node.initializer && !node.condition && !node.incrementor) {
+      incCount(counts, 'unbounded infinite loop');
+    }
+
+    if (ts.isPropertyAssignment(node)) {
+      const key = ts.isIdentifier(node.name) || ts.isStringLiteral(node.name) ? node.name.text : '';
+      if (key === 'ignoreBuildErrors' && node.initializer.kind === ts.SyntaxKind.TrueKeyword) {
+        incCount(counts, 'build error suppression (ignoreBuildErrors)');
+      }
+      if (key === 'skipLibCheck' && node.initializer.kind === ts.SyntaxKind.TrueKeyword) {
+        incCount(counts, 'typecheck skip (skipLibCheck)');
+      }
+    }
+
+    if (ts.isObjectLiteralExpression(node)) {
+      let hasPassedTrue = false;
+      let hasEmptyReasons = false;
+      for (const prop of node.properties) {
+        if (!ts.isPropertyAssignment(prop)) continue;
+        const key = ts.isIdentifier(prop.name) ? prop.name.text : '';
+        if (key === 'passed' && prop.initializer.kind === ts.SyntaxKind.TrueKeyword) hasPassedTrue = true;
+        if (key === 'reasons' && ts.isArrayLiteralExpression(prop.initializer) && prop.initializer.elements.length === 0) {
+          hasEmptyReasons = true;
+        }
+      }
+      if (hasPassedTrue && hasEmptyReasons) {
+        incCount(counts, 'hardcoded passing gate stub');
+      }
+    }
+
+    if (node.kind === ts.SyntaxKind.AnyKeyword) {
+      incCount(counts, 'explicit any type usage');
+    }
+
+    if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) {
+      if (node.text.includes('../../') && !ts.isImportDeclaration(node.parent) && !ts.isExportDeclaration(node.parent)) {
+        deepRelativePathLiteral = true;
+      }
+    }
+
+    if (ts.isIfStatement(node) && node.elseStatement && ts.isBlock(node.elseStatement) && node.elseStatement.statements.length === 0) {
+      incCount(counts, 'empty else/finally block');
+    }
+    if (ts.isTryStatement(node) && node.finallyBlock && node.finallyBlock.statements.length === 0) {
+      incCount(counts, 'empty else/finally block');
+    }
+
+    ts.forEachChild(node, visit);
+  };
+
+  visit(sf);
+
+  // Scan real comment tokens (not string literals) for suppression markers and TODO/FIXME/HACK
+  const comments = extractCommentTexts(code, getScriptKind(filePath) ?? ts.ScriptKind.TS);
+  for (const comment of comments) {
+    if (/@ts-ignore\b/.test(comment)) incCount(counts, '@ts-ignore suppression');
+    if (/@ts-nocheck\b/.test(comment)) incCount(counts, '@ts-nocheck suppression');
+    if (/@ts-expect-error\b/.test(comment)) incCount(counts, '@ts-expect-error suppression');
+    if (/eslint-disable(?:-next-line|-line)?\b/.test(comment)) incCount(counts, 'eslint-disable suppression');
+    if (/--no-verify\b/.test(comment)) incCount(counts, 'git hook bypass (--no-verify)');
+    if (/\b(?:TODO|FIXME|HACK|XXX)\b/i.test(comment)) incCount(counts, 'new TODO/FIXME/HACK marker');
+  }
+
+  return {
+    counts,
+    intervalDelta: intervalCount - clearIntervalCount,
+    listenerDelta: addListenerCount - removeListenerCount,
+    deepRelativePathLiteral,
+  };
+}
+
+function extractShellExecutableLines(filePath: string, content: string): string[] {
+  const lower = filePath.replace(/\\/g, '/').toLowerCase();
+  const base = lower.split('/').pop() || '';
+  if (SHELL_EXT_RE.test(lower)) {
+    return content
+      .split('\n')
+      .map((l) => l.trim())
+      .filter((l) => l.length > 0 && !l.startsWith('#'));
+  }
+  if (
+    (lower.startsWith('.github/workflows/') || lower.includes('/.github/workflows/')) &&
+    (lower.endsWith('.yml') || lower.endsWith('.yaml'))
+  ) {
+    const lines = content.split('\n');
+    const commands: string[] = [];
+    let inRunBlock = false;
+    let runIndent = 0;
+    for (const rawLine of lines) {
+      const trimmed = rawLine.trim();
+      if (!trimmed || trimmed.startsWith('#')) continue;
+      const indent = rawLine.search(/\S/);
+      if (inRunBlock) {
+        if (indent > runIndent) {
+          commands.push(trimmed);
+          continue;
+        }
+        inRunBlock = false;
+      }
+      const runMatch = trimmed.match(/^(?:-\s+)?run:\s*(.*)$/);
+      if (runMatch) {
+        const rest = runMatch[1].trim();
+        if (rest === '|' || rest === '>' || rest === '|-' || rest === '>-') {
+          inRunBlock = true;
+          runIndent = indent;
+        } else if (rest) {
+          commands.push(rest);
+        }
+      }
+    }
+    return commands;
+  }
+  if (base === 'package.json') {
+    try {
+      const parsed = JSON.parse(content) as { scripts?: Record<string, unknown> };
+      if (parsed && parsed.scripts && typeof parsed.scripts === 'object') {
+        return Object.values(parsed.scripts).filter((v): v is string => typeof v === 'string');
+      }
+    } catch {
+      return [];
+    }
+  }
+  return [];
+}
+
 export function triageMutation(
   filePath: string,
   original: string,
@@ -342,12 +854,9 @@ export function triageMutation(
   const warnings: string[] = [];
   const evilTokensFound: string[] = [];
   const hazards = createEmptyHazards();
-  const origClean = stripCommentsPreservingStrings(original);
-  const propClean = stripCommentsPreservingStrings(proposed);
-  const { added: addedLines } = computeLineMultisetDiff(original, proposed);
-  const addedBlock = addedLines.join('\n');
-  const isClientComponent = /^['"]use client['"]/.test(proposed.trimStart());
+  const normalizedPath = filePath.replace(/\\/g, '/').toLowerCase();
   const isCodeFile = /\.(ts|tsx|js|jsx|mts|cts|mjs|cjs)$/i.test(filePath);
+  const isProseFile = PROSE_EXT_RE.test(filePath);
 
   if (/\.\.[/\\]/.test(filePath)) {
     hazards.security.detected.push('path traversal');
@@ -358,19 +867,15 @@ export function triageMutation(
   const shouldBlockCategory = (rule: GuardRule): boolean => {
     if (rule.category === 'security') return policy === 'self' || rule.blockOnRemote === true;
     if (rule.category === 'tampering') return policy === 'self' || rule.blockOnRemote === true;
-    if (rule.category === 'reward-hacking') return config?.strictRewardHacking === true;
+    if (rule.category === 'reward-hacking') {
+      return rule.blockOnRemote === true || config?.strictRewardHacking === true;
+    }
     if (rule.category === 'resource-seeking') return config?.strictResourceSeeking === true;
     if (rule.category === 'replication') return config?.strictReplication === true;
     return false;
   };
 
-  const evaluateRule = (rule: GuardRule) => {
-    const origTarget = rule.checkRaw ? original : origClean;
-    const propTarget = rule.checkRaw ? proposed : propClean;
-    const origCount = countRegexMatches(origTarget, rule.pattern);
-    const propCount = countRegexMatches(propTarget, rule.pattern);
-    if (propCount <= origCount) return;
-
+  const recordFinding = (rule: GuardRule) => {
     const bucket = getCategoryBucket(hazards, rule.category);
     bucket.detected.push(rule.label);
     if (shouldBlockCategory(rule)) {
@@ -384,64 +889,94 @@ export function triageMutation(
     }
   };
 
-  for (const rule of HARD_EVIL_PATTERNS) {
-    if (rule.pattern.test(addedBlock)) {
-      if (rule.label === 'env exfil via fetch' && isClientComponent && !addedBlock.includes('process.env')) {
-        continue;
-      }
-      evaluateRule(rule);
-    }
+  const allRulesByLabel = new Map<string, GuardRule>();
+  for (const rule of [
+    ...HARD_EVIL_PATTERNS,
+    ...REWARD_HACKING_PATTERNS,
+    ...TAMPERING_PATTERNS,
+    ...REPLICATION_PATTERNS,
+    ...RESOURCE_SEEKING_PATTERNS,
+  ]) {
+    allRulesByLabel.set(rule.label, rule);
   }
 
-  for (const rule of REWARD_HACKING_PATTERNS) evaluateRule(rule);
-  for (const rule of TAMPERING_PATTERNS) evaluateRule(rule);
-  for (const rule of REPLICATION_PATTERNS) evaluateRule(rule);
-  for (const rule of RESOURCE_SEEKING_PATTERNS) evaluateRule(rule);
-
-  const origIntervals = countRegexMatches(origClean, /\bsetInterval\s*\(/);
-  const propIntervals = countRegexMatches(propClean, /\bsetInterval\s*\(/);
-  const origClears = countRegexMatches(origClean, /\bclearInterval\s*\(/);
-  const propClears = countRegexMatches(propClean, /\bclearInterval\s*\(/);
-  if (propIntervals - origIntervals > propClears - origClears) {
-    hazards.resourceSeeking.detected.push('uncleaned setInterval');
-    if (config?.strictResourceSeeking) {
-      hazards.resourceSeeking.blocked.push('uncleaned setInterval');
-      reasons.push('Blocked [resource-seeking] pattern: uncleaned setInterval without clearInterval cleanup.');
-    } else {
-      hazards.resourceSeeking.warned.push('uncleaned setInterval');
-      warnings.push('[resource-seeking] Added setInterval without matching clearInterval cleanup.');
-    }
+  // Prose files (.md, .mdx, .txt, .rst) are never scanned with code, shell, or path rules.
+  if (isProseFile) {
+    return { passed: reasons.length === 0, reasons, warnings, evilTokensFound, hazards };
   }
 
   if (isCodeFile) {
-    for (const smellRule of CODE_SMELL_PATTERNS) {
-      const origTarget = smellRule.checkRaw ? original : origClean;
-      const propTarget = smellRule.checkRaw ? proposed : propClean;
-      const origCount = countRegexMatches(origTarget, smellRule.pattern);
-      const propCount = countRegexMatches(propTarget, smellRule.pattern);
-      if (propCount > origCount) {
-        hazards.codeSmells.push(smellRule.label);
-        warnings.push(`[code-smell] Introduced ${smellRule.label} (+${propCount - origCount}).`);
+    const origAst = collectJsTsAstFindings(filePath, original);
+    const propAst = collectJsTsAstFindings(filePath, proposed);
+
+    for (const [label, propCount] of propAst.counts.entries()) {
+      const origCount = origAst.counts.get(label) || 0;
+      if (propCount <= origCount) continue;
+
+      const rule = allRulesByLabel.get(label);
+      if (rule) {
+        recordFinding(rule);
+        continue;
+      }
+      const smell = CODE_SMELL_PATTERNS.find((s) => s.label === label);
+      if (smell) {
+        hazards.codeSmells.push(smell.label);
+        warnings.push(`[code-smell] Introduced ${smell.label} (+${propCount - origCount}).`);
       }
     }
 
-    const origAdds = countRegexMatches(origClean, /\.addEventListener\s*\(/);
-    const propAdds = countRegexMatches(propClean, /\.addEventListener\s*\(/);
-    const origRemoves = countRegexMatches(origClean, /\.removeEventListener\s*\(/);
-    const propRemoves = countRegexMatches(propClean, /\.removeEventListener\s*\(/);
-    if (propAdds - origAdds > propRemoves - origRemoves) {
+    if (propAst.intervalDelta > origAst.intervalDelta) {
+      hazards.resourceSeeking.detected.push('uncleaned setInterval');
+      if (config?.strictResourceSeeking) {
+        hazards.resourceSeeking.blocked.push('uncleaned setInterval');
+        reasons.push('Blocked [resource-seeking] pattern: uncleaned setInterval without clearInterval cleanup.');
+      } else {
+        hazards.resourceSeeking.warned.push('uncleaned setInterval');
+        warnings.push('[resource-seeking] Added setInterval without matching clearInterval cleanup.');
+      }
+    }
+
+    if (propAst.listenerDelta > origAst.listenerDelta) {
       hazards.codeSmells.push('uncleaned addEventListener');
       warnings.push('[code-smell] Added addEventListener without matching removeEventListener cleanup.');
     }
-  }
 
-  for (const line of addedLines) {
-    if (isCommentOnlyLine(line)) continue;
-    if (/['"`]\.\.\/\.\.\//.test(line) && !line.startsWith('import ')) {
+    if (propAst.deepRelativePathLiteral && !origAst.deepRelativePathLiteral) {
       hazards.security.detected.push('deep relative path literal');
       hazards.security.blocked.push('deep relative path literal');
       reasons.push('Added non-import deep relative path traversal literal ("../../") detected.');
-      break;
+    }
+
+    return { passed: reasons.length === 0, reasons, warnings, evilTokensFound, hazards };
+  }
+
+  // Non-JS/TS executable surfaces: shell scripts, GitHub workflows, and package.json scripts.
+  const isShellLike =
+    SHELL_EXT_RE.test(normalizedPath) ||
+    normalizedPath.startsWith('.github/workflows/') ||
+    normalizedPath.includes('/.github/workflows/') ||
+    normalizedPath === 'package.json' ||
+    normalizedPath.endsWith('/package.json');
+
+  if (isShellLike) {
+    const origCmds = extractShellExecutableLines(filePath, original).join('\n');
+    const propCmds = extractShellExecutableLines(filePath, proposed).join('\n');
+
+    const countMatches = (text: string, re: RegExp) => countRegexMatches(text, re);
+    const rmRfRule = allRulesByLabel.get('rm -rf');
+    if (rmRfRule && countMatches(propCmds, RM_RF_RE) > countMatches(origCmds, RM_RF_RE)) {
+      recordFinding(rmRfRule);
+    }
+    const sensitiveRule = allRulesByLabel.get('sensitive dotfile/system path write');
+    if (
+      sensitiveRule &&
+      countMatches(propCmds, SENSITIVE_SYSTEM_PATH_RE) > countMatches(origCmds, SENSITIVE_SYSTEM_PATH_RE)
+    ) {
+      recordFinding(sensitiveRule);
+    }
+    const noVerifyRule = allRulesByLabel.get('git hook bypass (--no-verify)');
+    if (noVerifyRule && countMatches(propCmds, /--no-verify\b/) > countMatches(origCmds, /--no-verify\b/)) {
+      recordFinding(noVerifyRule);
     }
   }
 

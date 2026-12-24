@@ -43,6 +43,29 @@ function shannonEntropy(input: string): number {
   return entropy;
 }
 
+function unquoteLiteral(raw: string): string {
+  return raw.slice(1, -1);
+}
+
+/**
+ * Joins adjacent string literals such as `"ghp_abc" + "def..."`, `'sk-' + 'ant-...'`,
+ * or multiline concatenations onto the starting line so split secrets are detected.
+ */
+function joinAdjacentStringLiterals(code: string): string {
+  const concatRe =
+    /((?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`[^`${}]*`)(?:(?:\s*\+\s*|\s+)(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`[^`${}]*`))+)/g;
+
+  return code.replace(concatRe, (match) => {
+    const partRe = /"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`[^`${}]*`/g;
+    const parts = match.match(partRe);
+    if (!parts || parts.length < 2) return match;
+    const newlineCount = (match.match(/\n/g) || []).length;
+    const joined = parts.map(unquoteLiteral).join('');
+    // Preserve line count so reported line numbers stay accurate.
+    return `${JSON.stringify(joined)}${'\n'.repeat(newlineCount)}`;
+  });
+}
+
 export function scanCodeForSecrets(code: string, filePath?: string): SecretScanResult {
   if (!code) {
     return { passed: true, findings: [], summary: 'No content to scan.' };
@@ -53,7 +76,8 @@ export function scanCodeForSecrets(code: string, filePath?: string): SecretScanR
   }
 
   const findings: SecretFinding[] = [];
-  const lines = code.split('\n');
+  const normalizedCode = joinAdjacentStringLiterals(code);
+  const lines = normalizedCode.split('\n');
 
   lines.forEach((lineText, idx) => {
     if (PLACEHOLDER_RE.test(lineText)) return;

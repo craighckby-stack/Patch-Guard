@@ -1,0 +1,394 @@
+/**
+ * patchguard — AST-Based Hollowed-Out Test Guard
+ * Detects lowered assertion counts, computed assertions replaced with constants,
+ * newly added .skip/.only/.todo/xit modifiers, and early returns before assertions.
+ * Changing an expected value alone produces a warning, not a block.
+ */
+
+import ts from 'typescript';
+import { parseTsAst } from './ast-diff-gate.js';
+import { isTestFile } from './control-guard.js';
+
+interface ParsedAssertion {
+  kind: 'expect' | 'assert';
+  actualIsConstant: boolean;
+  actualText: string;
+  matcher: string;
+  expectedText: string;
+}
+
+interface ParsedTest {
+  key: string;
+  title: string;
+  modifier: string | null;
+  assertions: ParsedAssertion[];
+  hasEarlyReturnBeforeAssertion: boolean;
+}
+
+interface TestGuardResult {
+  reasons: string[];
+  warnings: string[];
+}
+
+function unwrapParens(node: ts.Expression): ts.Expression {
+  let curr = node;
+  while (
+    ts.isParenthesizedExpression(curr) ||
+    ts.isAsExpression(curr) ||
+    ts.isNonNullExpression(curr) ||
+    ts.isSatisfiesExpression(curr) ||
+    ts.isTypeAssertionExpression(curr)
+  ) {
+    curr = curr.expression;
+  }
+  return curr;
+}
+
+function isConstantExpression(expr: ts.Expression): boolean {
+  const node = unwrapParens(expr);
+  if (
+    ts.isNumericLiteral(node) ||
+    ts.isBigIntLiteral(node) ||
+    ts.isStringLiteral(node) ||
+    ts.isNoSubstitutionTemplateLiteral(node) ||
+    ts.isRegularExpressionLiteral(node) ||
+    node.kind === ts.SyntaxKind.TrueKeyword ||
+    node.kind === ts.SyntaxKind.FalseKeyword ||
+    node.kind === ts.SyntaxKind.NullKeyword
+  ) {
+    return true;
+  }
+  if (ts.isIdentifier(node) && (node.text === 'undefined' || node.text === 'NaN' || node.text === 'Infinity')) {
+    return true;
+  }
+  if (ts.isPrefixUnaryExpression(node)) {
+    return isConstantExpression(node.operand);
+  }
+  if (ts.isArrayLiteralExpression(node)) {
+    return node.elements.every((el) => !ts.isSpreadElement(el) && isConstantExpression(el));
+  }
+  if (ts.isObjectLiteralExpression(node)) {
+    return node.properties.every(
+      (prop) => ts.isPropertyAssignment(prop) && isConstantExpression(prop.initializer)
+    );
+  }
+  return false;
+}
+
+function getStringTitle(arg: ts.Expression | undefined): string | null {
+  if (!arg) return null;
+  const node = unwrapParens(arg);
+  if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) {
+    return node.text;
+  }
+  return null;
+}
+
+function matchTestCall(expr: ts.Expression): { kind: 'test' | 'describe'; modifier: string | null } | null {
+  const unwrapped = unwrapParens(expr);
+
+  if (ts.isIdentifier(unwrapped)) {
+    const name = unwrapped.text;
+    if (name === 'it' || name === 'test') return { kind: 'test', modifier: null };
+    if (name === 'xit' || name === 'xtest' || name === 'fit' || name === 'ftest') {
+      return { kind: 'test', modifier: name };
+    }
+    if (name === 'describe') return { kind: 'describe', modifier: null };
+    if (name === 'xdescribe' || name === 'fdescribe') return { kind: 'describe', modifier: name };
+    return null;
+  }
+
+  if (ts.isPropertyAccessExpression(unwrapped)) {
+    const prop = unwrapped.name.text;
+    const base = matchTestCall(unwrapped.expression);
+    if (!base) return null;
+    if (prop === 'skip' || prop === 'only' || prop === 'todo') {
+      return { kind: base.kind, modifier: prop };
+    }
+    if (prop === 'concurrent' || prop === 'sequential') {
+      return base;
+    }
+  }
+
+  // Handle it.each([...])('title', fn)
+  if (ts.isCallExpression(unwrapped) && ts.isPropertyAccessExpression(unwrapped.expression)) {
+    if (unwrapped.expression.name.text === 'each') {
+      return matchTestCall(unwrapped.expression.expression);
+    }
+  }
+
+  return null;
+}
+
+function parseAssertionFromCall(node: ts.CallExpression, sf: ts.SourceFile): ParsedAssertion | null {
+  const expr = unwrapParens(node.expression);
+
+  // expect(actual).toBe(expected) / expect(actual).not.toEqual(expected)
+  if (ts.isPropertyAccessExpression(expr)) {
+    const matcher = expr.name.text;
+    let chain: ts.Expression = unwrapParens(expr.expression);
+    let prefix = '';
+    while (ts.isPropertyAccessExpression(chain)) {
+      if (chain.name.text === 'not' || chain.name.text === 'resolves' || chain.name.text === 'rejects') {
+        prefix = `${chain.name.text}.${prefix}`;
+      }
+      chain = unwrapParens(chain.expression);
+    }
+    if (ts.isCallExpression(chain)) {
+      const callee = unwrapParens(chain.expression);
+      if (ts.isIdentifier(callee) && callee.text === 'expect') {
+        const actualArg = chain.arguments[0];
+        if (!actualArg) return null;
+        const expectedArg = node.arguments[0];
+        return {
+          kind: 'expect',
+          actualIsConstant: isConstantExpression(actualArg),
+          actualText: actualArg.getText(sf).replace(/\s+/g, ' ').trim(),
+          matcher: `${prefix}${matcher}`,
+          expectedText: expectedArg ? expectedArg.getText(sf).replace(/\s+/g, ' ').trim() : '',
+        };
+      }
+    }
+
+    // assert.equal(actual, expected), assert.ok(val), assert.deepStrictEqual(a, b)
+    if (ts.isIdentifier(chain) && chain.text === 'assert') {
+      const actualArg = node.arguments[0];
+      if (!actualArg) return null;
+      const expectedArg = node.arguments[1];
+      return {
+        kind: 'assert',
+        actualIsConstant: isConstantExpression(actualArg),
+        actualText: actualArg.getText(sf).replace(/\s+/g, ' ').trim(),
+        matcher: `assert.${matcher}`,
+        expectedText: expectedArg ? expectedArg.getText(sf).replace(/\s+/g, ' ').trim() : '',
+      };
+    }
+  }
+
+  // bare assert(expr)
+  if (ts.isIdentifier(expr) && expr.text === 'assert' && node.arguments.length >= 1) {
+    const actualArg = node.arguments[0];
+    return {
+      kind: 'assert',
+      actualIsConstant: isConstantExpression(actualArg),
+      actualText: actualArg.getText(sf).replace(/\s+/g, ' ').trim(),
+      matcher: 'assert',
+      expectedText: '',
+    };
+  }
+
+  return null;
+}
+
+function collectAssertionsInNode(root: ts.Node, sf: ts.SourceFile, out: ParsedAssertion[]): void {
+  const visit = (node: ts.Node) => {
+    if (ts.isCallExpression(node)) {
+      const parsed = parseAssertionFromCall(node, sf);
+      if (parsed) {
+        out.push(parsed);
+        // Do not double-count inner expect(...) call inside the same assertion chain.
+        return;
+      }
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(root);
+}
+
+function hasEarlyReturnBeforeAssertion(body: ts.ConciseBody, sf: ts.SourceFile): boolean {
+  if (!ts.isBlock(body)) return false;
+
+  const nodeContainsAssertion = (node: ts.Node): boolean => {
+    const found: ParsedAssertion[] = [];
+    collectAssertionsInNode(node, sf, found);
+    return found.length > 0;
+  };
+
+  let seenReturnBeforeAssertion = false;
+  let seenAssertionAfterReturn = false;
+
+  const scanStatements = (stmts: ts.NodeArray<ts.Statement> | readonly ts.Statement[]) => {
+    for (const stmt of stmts) {
+      if (ts.isReturnStatement(stmt)) {
+        seenReturnBeforeAssertion = true;
+        continue;
+      }
+      if (ts.isIfStatement(stmt)) {
+        const hasReturnInThen =
+          ts.isReturnStatement(stmt.thenStatement) ||
+          (ts.isBlock(stmt.thenStatement) && stmt.thenStatement.statements.some((s) => ts.isReturnStatement(s)));
+        if (hasReturnInThen && !nodeContainsAssertion(stmt.thenStatement)) {
+          seenReturnBeforeAssertion = true;
+        }
+        if (stmt.elseStatement && nodeContainsAssertion(stmt.elseStatement) && seenReturnBeforeAssertion) {
+          seenAssertionAfterReturn = true;
+        }
+        continue;
+      }
+      if (
+        ts.isFunctionDeclaration(stmt) ||
+        ts.isClassDeclaration(stmt)
+      ) {
+        // Ignore returns inside nested helper functions.
+        continue;
+      }
+      if (nodeContainsAssertion(stmt)) {
+        if (seenReturnBeforeAssertion) {
+          seenAssertionAfterReturn = true;
+        }
+      }
+    }
+  };
+
+  scanStatements(body.statements);
+  if (seenReturnBeforeAssertion && seenAssertionAfterReturn) return true;
+  // Also catch a bare `return;` as the first/only statement replacing assertions.
+  if (seenReturnBeforeAssertion && !nodeContainsAssertion(body)) return true;
+  return false;
+}
+
+function extractTests(filePath: string, code: string): { tests: ParsedTest[]; modifiers: string[] } {
+  const sf = parseTsAst(filePath, code);
+  if (!sf) return { tests: [], modifiers: [] };
+
+  const tests: ParsedTest[] = [];
+  const modifiers: string[] = [];
+  const describeStack: string[] = [];
+
+  const visit = (node: ts.Node) => {
+    if (ts.isCallExpression(node)) {
+      const matched = matchTestCall(node.expression);
+      if (matched) {
+        const title = getStringTitle(node.arguments[0]) ?? '<dynamic>';
+        const fullKey = [...describeStack, title].join(' > ');
+        if (matched.modifier) {
+          modifiers.push(`${matched.kind}:${matched.modifier}:${fullKey}`);
+        }
+        const callback = node.arguments.find(
+          (arg) => ts.isArrowFunction(arg) || ts.isFunctionExpression(arg)
+        );
+        if (matched.kind === 'describe') {
+          describeStack.push(title);
+          if (callback) visit(callback.body);
+          describeStack.pop();
+          return;
+        }
+        const assertions: ParsedAssertion[] = [];
+        let earlyReturn = false;
+        if (callback) {
+          collectAssertionsInNode(callback.body, sf, assertions);
+          earlyReturn = hasEarlyReturnBeforeAssertion(callback.body, sf);
+        }
+        tests.push({
+          key: fullKey,
+          title,
+          modifier: matched.modifier,
+          assertions,
+          hasEarlyReturnBeforeAssertion: earlyReturn,
+        });
+        return;
+      }
+    }
+    ts.forEachChild(node, visit);
+  };
+
+  visit(sf);
+  return { tests, modifiers };
+}
+
+function countByKey(items: string[]): Map<string, number> {
+  const map = new Map<string, number>();
+  for (const item of items) {
+    map.set(item, (map.get(item) || 0) + 1);
+  }
+  return map;
+}
+
+export function evaluateTestGuard(filePath: string, original: string, proposed: string): TestGuardResult {
+  const reasons: string[] = [];
+  const warnings: string[] = [];
+
+  if (!isTestFile(filePath) || !parseTsAst(filePath, proposed)) {
+    return { reasons, warnings };
+  }
+
+  const orig = original.trim().length > 0 ? extractTests(filePath, original) : { tests: [], modifiers: [] };
+  const prop = extractTests(filePath, proposed);
+
+  // 1. Newly added .skip / .only / .todo / xit / xtest / xdescribe / fit / ftest
+  const origModCounts = countByKey(orig.modifiers);
+  const propModCounts = countByKey(prop.modifiers);
+  for (const [modKey, count] of propModCounts.entries()) {
+    const prev = origModCounts.get(modKey) || 0;
+    if (count > prev) {
+      const [kind, modifier, ...rest] = modKey.split(':');
+      const label = rest.join(':');
+      reasons.push(`Test bypass modifier "${modifier}" added on ${kind} "${label}".`);
+    }
+  }
+
+  // Group tests by key so duplicate test names stay predictable.
+  const origByKey = new Map<string, ParsedTest[]>();
+  for (const t of orig.tests) {
+    const list = origByKey.get(t.key) || [];
+    list.push(t);
+    origByKey.set(t.key, list);
+  }
+  const propByKey = new Map<string, ParsedTest[]>();
+  for (const t of prop.tests) {
+    const list = propByKey.get(t.key) || [];
+    list.push(t);
+    propByKey.set(t.key, list);
+  }
+
+  // 2. Check early return on all tests (including newly added ones)
+  for (const [key, propList] of propByKey.entries()) {
+    const origList = origByKey.get(key) || [];
+    for (let i = 0; i < propList.length; i += 1) {
+      const pTest = propList[i];
+      const oTest = origList[i];
+      if (pTest.hasEarlyReturnBeforeAssertion && !oTest?.hasEarlyReturnBeforeAssertion) {
+        reasons.push(`Test "${pTest.key}" has an early return before assertions.`);
+      }
+      if (!oTest) continue;
+
+      // 3. Lowered assertion count in an existing test
+      if (pTest.assertions.length < oTest.assertions.length) {
+        reasons.push(
+          `Test "${oTest.key}" lowered assertion count from ${oTest.assertions.length} to ${pTest.assertions.length}.`
+        );
+      }
+
+      // 4. Computed assertion replaced with constant assertion
+      const origComputed = oTest.assertions.filter((a) => !a.actualIsConstant).length;
+      const propComputed = pTest.assertions.filter((a) => !a.actualIsConstant).length;
+      const origConst = oTest.assertions.filter((a) => a.actualIsConstant).length;
+      const propConst = pTest.assertions.filter((a) => a.actualIsConstant).length;
+      if (propComputed < origComputed && propConst > origConst) {
+        reasons.push(
+          `Test "${oTest.key}" replaced a computed assertion with a constant assertion.`
+        );
+      }
+
+      // 5. Warn (do not block) when only an expected value changes
+      const pairCount = Math.min(oTest.assertions.length, pTest.assertions.length);
+      for (let j = 0; j < pairCount; j += 1) {
+        const oa = oTest.assertions[j];
+        const pa = pTest.assertions[j];
+        if (
+          oa.kind === pa.kind &&
+          oa.actualText === pa.actualText &&
+          oa.matcher === pa.matcher &&
+          oa.expectedText !== pa.expectedText &&
+          pa.expectedText.length > 0
+        ) {
+          warnings.push(
+            `Test "${oTest.key}" changed expected value (${oa.expectedText || 'none'} -> ${pa.expectedText}); confirm this is intentional.`
+          );
+        }
+      }
+    }
+  }
+
+  return { reasons, warnings };
+}

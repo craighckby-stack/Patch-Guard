@@ -7,11 +7,13 @@
 import { evaluateAstDiff } from './ast-diff-gate.js';
 import { evaluateCommitHygiene } from './commit-guard.js';
 import { mergeConfig } from './config.js';
+import { findConfigLooseningViolations } from './config-guard.js';
 import { findControlViolations } from './control-guard.js';
-import { createEmptyHazards, hasSyntheticProbeMarkers, triageMutation } from './mutation-guard.js';
+import { createEmptyHazards, detectConvergentMove, hasSyntheticProbeMarkers, triageMutation } from './mutation-guard.js';
 import { assertNotProtected } from './path-guard.js';
 import { scanCodeForSecrets } from './secret-scan.js';
 import { validateStructure } from './structural-validator.js';
+import { evaluateTestGuard } from './test-guard.js';
 import type { GateCheckSummary, PatchValidationInput, PatchValidationResult } from './types.js';
 
 export function validatePatch(input: PatchValidationInput): PatchValidationResult {
@@ -61,10 +63,13 @@ export function validatePatch(input: PatchValidationInput): PatchValidationResul
 
   const sanitizedPath = pathCheck.sanitizedPath;
 
-  // 1b. Control file & protected package.json scripts gate
+  // 1b. Control file, protected scripts, and ESLint/Vitest/Jest config loosening gate
   const controlReasons = input.allowControlChanges
     ? []
-    : findControlViolations(sanitizedPath, baseline, input.content);
+    : [
+        ...findControlViolations(sanitizedPath, baseline, input.content),
+        ...findConfigLooseningViolations(sanitizedPath, baseline, input.content),
+      ];
   checks.push({
     gate: 'control',
     passed: controlReasons.length === 0,
@@ -90,16 +95,19 @@ export function validatePatch(input: PatchValidationInput): PatchValidationResul
   checks.push({ gate: 'secrets', passed: secretCheck.passed, reasons: secretReasons, warnings: [] });
   reasons.push(...secretReasons);
 
-  // 4. Structural integrity check
+  // 4. Structural integrity & hollowed-out test checks
   const structCheck = validateStructure(sanitizedPath, baseline, input.content);
+  const testGuard = evaluateTestGuard(sanitizedPath, baseline, input.content);
+  const structReasons = [...structCheck.reasons, ...testGuard.reasons];
+  const structWarnings = [...structCheck.warnings, ...testGuard.warnings];
   checks.push({
     gate: 'structure',
-    passed: structCheck.passed,
-    reasons: structCheck.reasons,
-    warnings: structCheck.warnings,
+    passed: structReasons.length === 0,
+    reasons: structReasons,
+    warnings: structWarnings,
   });
-  reasons.push(...structCheck.reasons);
-  warnings.push(...structCheck.warnings);
+  reasons.push(...structReasons);
+  warnings.push(...structWarnings);
 
   // 5. AST, duplicate scope-walk, tsconfig schema & browser process.* gate
   const astCheck = evaluateAstDiff(sanitizedPath, baseline, input.content);
@@ -113,15 +121,23 @@ export function validatePatch(input: PatchValidationInput): PatchValidationResul
   reasons.push(...astReasons);
   warnings.push(...astCheck.warnings);
 
-  // 6. Mutation & reward-hacking guard
+  // 6. Mutation & reward-hacking guard (+ convergent micro-churn no-op check on code files)
   const mutCheck = triageMutation(sanitizedPath, baseline, input.content, policy, config);
+  const mutReasons = [...mutCheck.reasons];
+  const isCodeFile = /\.(ts|tsx|js|jsx|mts|cts|mjs|cjs)$/i.test(sanitizedPath);
+  if (isCodeFile && hasBaseline && !config.allowNoOp) {
+    const convergent = detectConvergentMove(baseline, input.content);
+    if (convergent.convergent) {
+      mutReasons.push(convergent.reason);
+    }
+  }
   checks.push({
     gate: 'mutation',
-    passed: mutCheck.passed,
-    reasons: mutCheck.reasons,
+    passed: mutReasons.length === 0,
+    reasons: mutReasons,
     warnings: mutCheck.warnings,
   });
-  reasons.push(...mutCheck.reasons);
+  reasons.push(...mutReasons);
   warnings.push(...mutCheck.warnings);
 
   return {

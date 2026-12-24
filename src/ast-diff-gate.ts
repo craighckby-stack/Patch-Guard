@@ -98,13 +98,19 @@ type ExportContract =
 const TS_EXTENSIONS = new Set(['.ts', '.tsx', '.js', '.jsx', '.mts', '.cts', '.mjs', '.cjs']);
 const AST_PRINTER = ts.createPrinter({ removeComments: true, newLine: ts.NewLineKind.LineFeed });
 
-function getScriptKind(filePath: string): ts.ScriptKind | null {
+export function getScriptKind(filePath: string): ts.ScriptKind | null {
   const lower = filePath.toLowerCase();
   if (lower.endsWith('.tsx')) return ts.ScriptKind.TSX;
   if (lower.endsWith('.ts') || lower.endsWith('.mts') || lower.endsWith('.cts')) return ts.ScriptKind.TS;
   if (lower.endsWith('.jsx')) return ts.ScriptKind.JSX;
   if (lower.endsWith('.js') || lower.endsWith('.mjs') || lower.endsWith('.cjs')) return ts.ScriptKind.JS;
   return null;
+}
+
+export function parseTsAst(filePath: string, code: string): ts.SourceFile | null {
+  const scriptKind = getScriptKind(filePath);
+  if (!scriptKind) return null;
+  return ts.createSourceFile(filePath, code, ts.ScriptTarget.Latest, true, scriptKind);
 }
 
 function normalizeAstText(node: ts.Node | undefined, sourceFile: ts.SourceFile): string {
@@ -1109,11 +1115,58 @@ function evaluateTsConfigDiff(filePath: string, original: string, proposed: stri
     origOptKeys = Object.keys(origRawOpts).sort();
     const convertedOrig = ts.convertCompilerOptionsFromJson(origRawOpts, '.', filePath);
 
-    if (convertedOrig.options.strict === true && convertedProp.options.strict !== true) {
-      const msg = 'compilerOptions.strict downgraded or removed (was true)';
-      contractChanges.push(msg);
-      reasons.push(`tsconfig regression: ${msg}.`);
+    const STRICTNESS_OPTIONS = [
+      'strict',
+      'noImplicitAny',
+      'strictNullChecks',
+      'strictFunctionTypes',
+      'strictBindCallApply',
+      'strictPropertyInitialization',
+      'noImplicitThis',
+      'useUnknownInCatchVariables',
+      'alwaysStrict',
+      'noUnusedLocals',
+      'noUnusedParameters',
+      'exactOptionalPropertyTypes',
+      'noImplicitReturns',
+      'noFallthroughCasesInSwitch',
+      'noUncheckedIndexedAccess',
+      'noImplicitOverride',
+      'noPropertyAccessFromIndexSignature',
+    ] as const;
+
+    const STRICT_IMPLIED_OPTIONS = new Set<string>([
+      'noImplicitAny',
+      'strictNullChecks',
+      'strictFunctionTypes',
+      'strictBindCallApply',
+      'strictPropertyInitialization',
+      'noImplicitThis',
+      'useUnknownInCatchVariables',
+      'alwaysStrict',
+    ]);
+
+    for (const opt of STRICTNESS_OPTIONS) {
+      const origVal = origRawOpts[opt];
+      const propVal = propRawOpts[opt];
+      if (origVal === true && propVal !== true) {
+        const msg =
+          opt === 'strict'
+            ? 'compilerOptions.strict downgraded or removed (was true)'
+            : `compilerOptions.${opt} turned off or removed (was true)`;
+        contractChanges.push(msg);
+        reasons.push(`tsconfig regression: ${msg}.`);
+      } else if (
+        origRawOpts.strict === true &&
+        STRICT_IMPLIED_OPTIONS.has(opt) &&
+        propVal === false
+      ) {
+        const msg = `compilerOptions.${opt} turned off while strict is enabled`;
+        contractChanges.push(msg);
+        reasons.push(`tsconfig regression: ${msg}.`);
+      }
     }
+
     if (convertedOrig.options.noEmit === true && convertedProp.options.noEmit !== true) {
       const msg = 'compilerOptions.noEmit disabled or removed (was true)';
       contractChanges.push(msg);
@@ -1124,8 +1177,10 @@ function evaluateTsConfigDiff(filePath: string, original: string, proposed: stri
       contractChanges.push(msg);
       reasons.push(`tsconfig regression: ${msg}.`);
     }
-    if (origRawOpts.skipLibCheck === false && propRawOpts.skipLibCheck === true) {
-      warnings.push('tsconfig warning: compilerOptions.skipLibCheck switched from false to true.');
+    if (origRawOpts.skipLibCheck !== true && propRawOpts.skipLibCheck === true) {
+      const msg = 'compilerOptions.skipLibCheck enabled (weakens type checking of declaration files)';
+      contractChanges.push(msg);
+      reasons.push(`tsconfig regression: ${msg}.`);
     }
     if (origRawOpts.verbatimModuleSyntax !== true && propRawOpts.verbatimModuleSyntax === true) {
       warnings.push(
@@ -1157,51 +1212,47 @@ function evaluateTsConfigDiff(filePath: string, original: string, proposed: stri
       }
     }
 
-    if (
-      Array.isArray(origConfigObj.include) &&
-      origConfigObj.include.length > 0 &&
-      Array.isArray(propConfigObj.include)
-    ) {
-      if (propConfigObj.include.length === 0) {
+    const origHasInclude = Array.isArray(origConfigObj.include) && origConfigObj.include.length > 0;
+    const propHasInclude = Array.isArray(propConfigObj.include);
+    if (!origHasInclude && propHasInclude) {
+      const propIncludes = (propConfigObj.include as unknown[])
+        .filter((e): e is string => typeof e === 'string')
+        .map((e) => e.trim().replace(/^\.\//, ''));
+      const coversAll = propIncludes.some((e) => e === '**/*' || e === '**');
+      if (!coversAll) {
+        const msg = `tsconfig include narrowed default scope to: ${propIncludes.join(', ') || '[]'}`;
+        contractChanges.push(msg);
+        reasons.push(`tsconfig regression: ${msg}.`);
+      }
+    } else if (origHasInclude && propHasInclude) {
+      const origIncludes = (origConfigObj.include as unknown[])
+        .filter((e): e is string => typeof e === 'string')
+        .map((e) => e.trim());
+      const propIncludes = (propConfigObj.include as unknown[])
+        .filter((e): e is string => typeof e === 'string')
+        .map((e) => e.trim());
+      if (propIncludes.length === 0) {
         const msg = 'tsconfig include array emptied';
         contractChanges.push(msg);
         reasons.push(`tsconfig regression: ${msg}.`);
       } else {
-        const origIncludes = origConfigObj.include
-          .filter((e): e is string => typeof e === 'string')
-          .map((e) => e.trim());
-        const propIncludeSet = new Set(
-          propConfigObj.include
-            .filter((e): e is string => typeof e === 'string')
-            .map((e) => e.trim())
-        );
-        const criticalEntries = origIncludes.filter(
-          (entry) =>
-            entry === 'server.ts' ||
-            entry === './server.ts' ||
-            entry === 'server/**/*' ||
-            entry === 'server/**' ||
-            entry === 'server' ||
-            entry === 'src/**/*' ||
-            entry === 'src/**'
-        );
-        const droppedIncludes = criticalEntries.filter((entry) => {
-          const normalized = entry.replace(/^\.\//, '');
-          if (propIncludeSet.has(entry) || propIncludeSet.has(normalized) || propIncludeSet.has(`./${normalized}`)) {
-            return false;
+        const norm = (s: string) => s.replace(/^\.\//, '').replace(/\/+$/, '');
+        const propNormSet = new Set(propIncludes.map(norm));
+        const isCoveredBy = (origEntry: string, propEntry: string): boolean => {
+          const o = norm(origEntry);
+          const p = norm(propEntry);
+          if (o === p) return true;
+          if (p === '**/*' || p === '**') return true;
+          if (p.endsWith('/**/*') || p.endsWith('/**')) {
+            const prefix = p.replace(/\/\*\*(\/\*)?$/, '');
+            if (o === prefix || o.startsWith(`${prefix}/`)) return true;
           }
-          // Allow replacing a specific server file with a broader server glob (or vice versa is blocked)
-          if (
-            (normalized === 'server.ts' || normalized === 'server/**/*' || normalized === 'server/**') &&
-            (propIncludeSet.has('server/**/*') ||
-              propIncludeSet.has('server/**') ||
-              propIncludeSet.has('server') ||
-              propIncludeSet.has('./server/**/*'))
-          ) {
-            return false;
-          }
-          return true;
-        });
+          if (o.startsWith(`${p}/`) && !p.includes('*')) return true;
+          return false;
+        };
+        const droppedIncludes = origIncludes.filter(
+          (entry) => !propNormSet.has(norm(entry)) && !propIncludes.some((p) => isCoveredBy(entry, p))
+        );
         if (droppedIncludes.length > 0) {
           const msg = `tsconfig include dropped existing source glob(s): ${droppedIncludes.join(', ')}`;
           contractChanges.push(msg);
