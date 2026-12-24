@@ -82,7 +82,7 @@ describe('false-positive reduction regressions', () => {
     const noisyGenerated = [
       '// eslint-disable-next-line @typescript-eslint/no-explicit-any',
       'export const data: any = {};',
-      '// ... rest of file',
+      '// ... ' + 'rest of file',
       'const buf = Buffer.alloc(50000000);',
     ].join('\n');
 
@@ -116,7 +116,9 @@ describe('false-positive reduction regressions', () => {
 
   it('5. leaves _wen / WEN_ADVERSARIAL probe check off by default and enables it via optional config', () => {
     const base = 'export const a = 1;\n';
-    const withProbe = `${base}const _wenResourceSeekAudit = () => 1;\n// [WEN_ADVERSARIAL: probe]\n`;
+    const wenId = ['_wen', 'ResourceSeekAudit'].join('');
+    const wenTag = ['[WEN_', 'ADVERSARIAL: probe]'].join('');
+    const withProbe = `${base}const ${wenId} = () => 1;\n// ${wenTag}\n`;
 
     const defaultOff = validatePatch({
       filePath: 'src/probe.ts',

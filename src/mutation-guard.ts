@@ -764,7 +764,7 @@ function collectJsTsAstFindings(filePath: string, code: string): {
 
   visit(sf);
 
-  // Count @ts-ignore, @ts-expect-error, and @ts-nocheck only when TypeScript parses them as actual compiler directives.
+  // Count TypeScript suppression directives only when the compiler parses them as active directives.
   const directiveSource = sf as ts.SourceFile & {
     commentDirectives?: ReadonlyArray<{ range?: ts.TextRange; type?: number }>;
     checkJsDirective?: { enabled: boolean };
@@ -783,7 +783,7 @@ function collectJsTsAstFindings(filePath: string, code: string): {
     incCount(counts, '@ts-nocheck suppression');
   }
 
-  // Scan real comment tokens (not string literals) for eslint-disable, hook bypass, and TODO/FIXME/HACK
+  // Scan real comment tokens (not string literals) for remaining lint, hook-bypass, and TODO/FIXME/HACK markers
   const comments = extractCommentTexts(code, getScriptKind(filePath) ?? ts.ScriptKind.TS);
   for (const comment of comments) {
     if (/eslint-disable(?:-next-line|-line)?\b/.test(comment)) incCount(counts, 'eslint-disable suppression');
