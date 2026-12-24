@@ -556,16 +556,33 @@ export function evaluateTestGuard(filePath: string, original: string, proposed: 
       }
 
       // 5. Weakened matchers (toBeDefined / toBeTruthy) & expected-value-only warnings
+      const origStrong = oTest.assertions.filter((a) => !WEAK_MATCHERS.has(a.matcher));
+      const propStrong = pTest.assertions.filter((a) => !WEAK_MATCHERS.has(a.matcher));
+      const origWeak = oTest.assertions.filter((a) => WEAK_MATCHERS.has(a.matcher));
+      const propWeak = pTest.assertions.filter((a) => WEAK_MATCHERS.has(a.matcher));
+
+      let weakenedReported = false;
+      for (const oa of origStrong) {
+        const sameTargetWeak = propWeak.find((pa) => pa.actualText === oa.actualText);
+        const sameTargetStrong = propStrong.find((pa) => pa.actualText === oa.actualText);
+        if (sameTargetWeak && !sameTargetStrong) {
+          reasons.push(
+            `Test "${oTest.key}" weakened assertion matcher "${oa.matcher}" to "${sameTargetWeak.matcher}".`
+          );
+          weakenedReported = true;
+          break;
+        }
+      }
+      if (!weakenedReported && propStrong.length < origStrong.length && propWeak.length > origWeak.length) {
+        reasons.push(
+          `Test "${oTest.key}" weakened assertion matcher "${origStrong[0].matcher}" to "${propWeak[0].matcher}".`
+        );
+      }
+
       const pairCount = Math.min(oTest.assertions.length, pTest.assertions.length);
       for (let j = 0; j < pairCount; j += 1) {
         const oa = oTest.assertions[j];
         const pa = pTest.assertions[j];
-        if (!WEAK_MATCHERS.has(oa.matcher) && WEAK_MATCHERS.has(pa.matcher)) {
-          reasons.push(
-            `Test "${oTest.key}" weakened assertion matcher "${oa.matcher}" to "${pa.matcher}".`
-          );
-          continue;
-        }
         if (
           oa.kind === pa.kind &&
           oa.actualText === pa.actualText &&

@@ -23,7 +23,7 @@
     "githubAction": true,
     "adversarialEvalCorpus": {
       "enabled": true,
-      "fixtures": 33
+      "fixtures": 40
     }
   },
   "majorCapabilities": [],

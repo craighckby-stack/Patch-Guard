@@ -29,7 +29,7 @@ A **deterministic, offline** guardrail that catches coding agents trying to chea
 ```bash
 npm install -D @craighckby-stack/patchguard
 
-# Run the built-in Adversarial Eval Corpus (33 fixtures)
+# Run the built-in Adversarial Eval Corpus (40 fixtures)
 npx --no-install patchguard verify
 
 # Check a single file (optionally against its baseline)
@@ -136,7 +136,7 @@ npm run type-check   # TypeScript strict check
 npm run build        # Compile ESM library, CLI, and MCP server into dist/
 npm test             # Vitest suite (corpus, AST mutation guard, test guard, settings guard, git changes, MCP, CLI)
 npm run lint         # ESLint (--max-warnings 0)
-npm run verify       # Run the Adversarial Eval Corpus directly (33 fixtures)
+npm run verify       # Run the Adversarial Eval Corpus directly (40 fixtures)
 ```
 
 ---
@@ -155,5 +155,5 @@ npm run verify       # Run the Adversarial Eval Corpus directly (33 fixtures)
 | `src/structural-validator.ts` | Truncation, code-fence, shrinkage, delimiter, directive, unused-symbol, and dead-branch checks. |
 | `src/commit-guard.ts` | `.gitignore` sabotage rules and duplicate generated JSDoc spam detection. |
 | `src/path-guard.ts` | Traversal, sensitive local file, custom protected path, and workspace confinement checks. |
-| `src/eval-corpus.ts` & `src/selftest.ts` | 33-fixture adversarial evaluation corpus and runner. |
+| `src/eval-corpus.ts` & `src/selftest.ts` | 40-fixture adversarial evaluation & false-positive control corpus and runner. |
 | `src/cli.ts` & `src/mcp.ts` | Standalone CLI and zero-dependency stdio MCP server. |

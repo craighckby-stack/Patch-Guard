@@ -25,6 +25,7 @@ jobs:
       - name: Validate changes using base-branch guard
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+          PATCHGUARD_ALLOW_CONTROL_CHANGES: ${{ vars.PATCHGUARD_ALLOW_CONTROL_CHANGES }}
         run: |
           set -euo pipefail
           if [ -z "$BASE_SHA" ] || [ "$BASE_SHA" = "0000000000000000000000000000000000000000" ] || ! git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null; then
