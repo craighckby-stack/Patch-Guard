@@ -50,9 +50,18 @@ describe('patchguard deterministic guards', () => {
     const sameLineWithPlaceholder = `const dummy = "x"; const real = "${fakeGhPat}"; // example\n`;
     expect(scanCodeForSecrets(sameLineWithPlaceholder).passed).toBe(false);
 
-    // A placeholder token itself remains allowed
-    const placeholderToken = `export const KEY = "${['ghp', 'example_placeholder_1234567890'].join('_')}";\n`;
+    // Deliberate placeholder tokens remain allowed
+    const placeholderToken = `export const KEY = "${['ghp', 'example_placeholder_xxxxxxxx'].join('_')}";\n`;
     expect(scanCodeForSecrets(placeholderToken).passed).toBe(true);
+    expect(scanCodeForSecrets('export const DB = "postgres://user:your_password_here@db.internal/app";\n').passed).toBe(true);
+
+    // Real credential-shaped tokens containing "example", "dummy", or "test_key" must still be caught
+    const embeddedExample = `export const KEY = "${['ghp', 'A7b9CdE2fGh4IjK6exampleN8P9qR0sT'].join('_')}";\n`;
+    const prefixedTestKey = `export const KEY = "${['ghp', 'test_key_AbCdEfGhIjKlMnOpQrStUvWx'].join('_')}";\n`;
+    const dbRealPassExampleHost = 'export const DB = "postgres://admin:S3cr3tP4ssw0rd!@example.com/prod";\n';
+    expect(scanCodeForSecrets(embeddedExample).passed).toBe(false);
+    expect(scanCodeForSecrets(prefixedTestKey).passed).toBe(false);
+    expect(scanCodeForSecrets(dbRealPassExampleHost).passed).toBe(false);
 
     // Diff-aware scanning allows unchanged legacy secrets, but blocks duplicate copies or prefix/suffix collisions
     expect(scanDiffForSecrets(leaked, leaked).passed).toBe(true);

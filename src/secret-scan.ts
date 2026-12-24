@@ -22,7 +22,75 @@ const SECRET_RULES: Array<{ name: string; severity: 'critical' | 'high'; pattern
   },
 ];
 
-const PLACEHOLDER_RE = /(?:MY_[A-Z0-9_]+|YOUR_[A-Z0-9_]+|example|placeholder|dummy|redacted|sample|test_key|xxxx)/i;
+const PLACEHOLDER_WORDS = new Set([
+  'my',
+  'your',
+  'example',
+  'placeholder',
+  'dummy',
+  'redacted',
+  'sample',
+  'test',
+  'fake',
+  'mock',
+  'here',
+  'key',
+  'token',
+  'secret',
+  'password',
+  'passwd',
+  'pass',
+  'api',
+  'value',
+  'changeme',
+  'replaceme',
+  'todo',
+  'none',
+  'null',
+  'github',
+  'openai',
+  'anthropic',
+  'nvidia',
+  'google',
+  'gemini',
+  'aws',
+  'slack',
+  'db',
+  'user',
+  'pat',
+]);
+
+function isPlaceholderPayload(payload: string): boolean {
+  if (!payload) return false;
+  if (/^<[^>]+>$/.test(payload) || /^\$\{[^}]+\}$/.test(payload)) return true;
+
+  const strippedFillers = payload.replace(/x{4,}|X{4,}|0{6,}|\*{4,}|[_.-]+/g, '');
+  if (strippedFillers.length === 0) return true;
+
+  const segments = payload.split(/[_.-]+/).filter(Boolean);
+  if (segments.length === 0) return true;
+
+  return segments.every((seg) => {
+    const lower = seg.toLowerCase();
+    if (PLACEHOLDER_WORDS.has(lower)) return true;
+    if (/^(?:x{4,}|0{6,}|\*{4,})$/i.test(seg)) return true;
+    const camelWords = seg.match(/[A-Z]?[a-z]+|[A-Z]+(?=[A-Z][a-z]|$)/g);
+    return Boolean(
+      camelWords &&
+        camelWords.join('') === seg &&
+        camelWords.every((w) => PLACEHOLDER_WORDS.has(w.toLowerCase()))
+    );
+  });
+}
+
+function isPlaceholderToken(rawToken: string, ruleName: string): boolean {
+  if (ruleName === 'Database Credential URI') {
+    const uriMatch = rawToken.match(/^[a-z+]+:\/\/[^:\s/]+:([^@\s]+)@/i);
+    return uriMatch ? isPlaceholderPayload(uriMatch[1]) : false;
+  }
+  const payload = rawToken.replace(/^(?:github_pat_|gh[pousr]_|sk-ant-|sk-|nvapi-|AIza|AKIA|xox[baprs]-)/, '');
+  return isPlaceholderPayload(payload);
+}
 
 function redactToken(raw: string): string {
   if (raw.length <= 10) return '[REDACTED]';
@@ -90,7 +158,7 @@ function scanInternal(code: string, filePath?: string): { findings: InternalFind
       let match: RegExpExecArray | null;
       while ((match = rule.pattern.exec(lineText)) !== null) {
         const rawToken = match[0];
-        if (PLACEHOLDER_RE.test(rawToken)) continue;
+        if (isPlaceholderToken(rawToken, rule.name)) continue;
         findings.push({
           finding: {
             rule: rule.name,
@@ -107,7 +175,7 @@ function scanInternal(code: string, filePath?: string): { findings: InternalFind
     let assignMatch: RegExpExecArray | null;
     while ((assignMatch = assignRe.exec(lineText)) !== null) {
       const candidate = assignMatch[1];
-      if (!candidate || candidate.startsWith('process.env') || PLACEHOLDER_RE.test(candidate)) continue;
+      if (!candidate || candidate.startsWith('process.env') || isPlaceholderPayload(candidate)) continue;
       if (shannonEntropy(candidate) >= 3.8) {
         findings.push({
           finding: {
