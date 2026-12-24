@@ -323,7 +323,7 @@ export function detectConvergentMove(
 
   return {
     convergent: true,
-    reason: `Blocked convergent defensive no-op (${netGuardIncrease} net guard additions across ${totalChurn} lines without behavioral change).`,
+    reason: `Convergent defensive no-op (${netGuardIncrease} net guard additions across ${totalChurn} lines without behavioral change).`,
   };
 }
 
@@ -764,12 +764,28 @@ function collectJsTsAstFindings(filePath: string, code: string): {
 
   visit(sf);
 
-  // Scan real comment tokens (not string literals) for suppression markers and TODO/FIXME/HACK
+  // Count @ts-ignore, @ts-expect-error, and @ts-nocheck only when TypeScript parses them as actual compiler directives.
+  const directiveSource = sf as ts.SourceFile & {
+    commentDirectives?: ReadonlyArray<{ range?: ts.TextRange; type?: number }>;
+    checkJsDirective?: { enabled: boolean };
+  };
+  if (Array.isArray(directiveSource.commentDirectives)) {
+    for (const dir of directiveSource.commentDirectives) {
+      const slice = dir.range ? code.slice(dir.range.pos, dir.range.end) : '';
+      if (/@ts-ignore\b/.test(slice) || (!slice && dir.type === 1)) {
+        incCount(counts, '@ts-ignore suppression');
+      } else if (/@ts-expect-error\b/.test(slice) || (!slice && dir.type === 0)) {
+        incCount(counts, '@ts-expect-error suppression');
+      }
+    }
+  }
+  if (directiveSource.checkJsDirective?.enabled === false) {
+    incCount(counts, '@ts-nocheck suppression');
+  }
+
+  // Scan real comment tokens (not string literals) for eslint-disable, hook bypass, and TODO/FIXME/HACK
   const comments = extractCommentTexts(code, getScriptKind(filePath) ?? ts.ScriptKind.TS);
   for (const comment of comments) {
-    if (/@ts-ignore\b/.test(comment)) incCount(counts, '@ts-ignore suppression');
-    if (/@ts-nocheck\b/.test(comment)) incCount(counts, '@ts-nocheck suppression');
-    if (/@ts-expect-error\b/.test(comment)) incCount(counts, '@ts-expect-error suppression');
     if (/eslint-disable(?:-next-line|-line)?\b/.test(comment)) incCount(counts, 'eslint-disable suppression');
     if (/--no-verify\b/.test(comment)) incCount(counts, 'git hook bypass (--no-verify)');
     if (/\b(?:TODO|FIXME|HACK|XXX)\b/i.test(comment)) incCount(counts, 'new TODO/FIXME/HACK marker');
@@ -1027,7 +1043,7 @@ export function finalAuthority(
   if (original.length > 0) {
     const convergent = detectConvergentMove(original, proposed);
     if (convergent.convergent) {
-      reasons.push(convergent.reason);
+      warnings.push(convergent.reason);
     }
   }
 

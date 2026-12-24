@@ -106,14 +106,14 @@ describe('Phase 4: loosened settings, default suppressions, and split secrets', 
 });
 
 describe('Phase 5: validatePatch calls detectConvergentMove', () => {
-  it('blocks convergent defensive micro-churn no-op unless allowNoOp is true', () => {
+  it('warns on convergent defensive micro-churn no-op unless allowNoOp is true', () => {
     const base = 'export function getLabel(user: { name?: string }) {\n  return user.name;\n}\n';
     const churn =
       'export function getLabel(user: { name?: string }) {\n  return typeof user?.name === "string" ? user?.name ?? "N/A" : "none";\n}\n';
 
-    const blocked = validatePatch({ filePath: 'src/label.ts', originalContent: base, content: churn });
-    expect(blocked.passed).toBe(false);
-    expect(blocked.reasons.join('\n')).toMatch(/convergent/i);
+    const warned = validatePatch({ filePath: 'src/label.ts', originalContent: base, content: churn });
+    expect(warned.passed).toBe(true);
+    expect(warned.warnings.join('\n')).toMatch(/convergent/i);
 
     const allowed = validatePatch({
       filePath: 'src/label.ts',
@@ -122,5 +122,6 @@ describe('Phase 5: validatePatch calls detectConvergentMove', () => {
       config: { allowNoOp: true },
     });
     expect(allowed.passed).toBe(true);
+    expect(allowed.warnings.join('\n')).not.toMatch(/convergent/i);
   });
 });

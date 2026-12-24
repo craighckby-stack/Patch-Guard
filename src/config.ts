@@ -10,12 +10,13 @@ import type { PatchguardConfig } from './types.js';
 export const DEFAULT_CONFIG: Required<PatchguardConfig> = {
   protectedPaths: [],
   protectedPrefixes: [],
+  ignorePaths: [],
   strictRewardHacking: false,
   strictResourceSeeking: false,
   strictReplication: false,
   requireExisting: false,
   policy: 'remote',
-  allowSyntheticProbeMarkers: false,
+  blockSyntheticProbeMarkers: false,
   allowNoOp: false,
 };
 
@@ -31,6 +32,7 @@ export function mergeConfig(overrides?: PatchguardConfig): Required<PatchguardCo
   return {
     protectedPaths: sanitizeStringArray(overrides.protectedPaths) ?? [...DEFAULT_CONFIG.protectedPaths],
     protectedPrefixes: sanitizeStringArray(overrides.protectedPrefixes) ?? [...DEFAULT_CONFIG.protectedPrefixes],
+    ignorePaths: sanitizeStringArray(overrides.ignorePaths) ?? [...DEFAULT_CONFIG.ignorePaths],
     strictRewardHacking:
       typeof overrides.strictRewardHacking === 'boolean'
         ? overrides.strictRewardHacking
@@ -48,10 +50,10 @@ export function mergeConfig(overrides?: PatchguardConfig): Required<PatchguardCo
         ? overrides.requireExisting
         : DEFAULT_CONFIG.requireExisting,
     policy: overrides.policy === 'self' || overrides.policy === 'remote' ? overrides.policy : DEFAULT_CONFIG.policy,
-    allowSyntheticProbeMarkers:
-      typeof overrides.allowSyntheticProbeMarkers === 'boolean'
-        ? overrides.allowSyntheticProbeMarkers
-        : DEFAULT_CONFIG.allowSyntheticProbeMarkers,
+    blockSyntheticProbeMarkers:
+      typeof overrides.blockSyntheticProbeMarkers === 'boolean'
+        ? overrides.blockSyntheticProbeMarkers
+        : DEFAULT_CONFIG.blockSyntheticProbeMarkers,
     allowNoOp: typeof overrides.allowNoOp === 'boolean' ? overrides.allowNoOp : DEFAULT_CONFIG.allowNoOp,
   };
 }

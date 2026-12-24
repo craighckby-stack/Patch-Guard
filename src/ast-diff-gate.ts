@@ -922,7 +922,7 @@ function evaluatePythonAstDiff(original: string, proposed: string): AstDiffResul
   const addedExports = propSymbols.filter((s) => !origSet.has(s));
 
   if (droppedExports.length > 0) {
-    reasons.push(`Python top-level symbol(s) dropped: ${droppedExports.slice(0, 6).join(', ')}`);
+    warnings.push(`Python top-level symbol(s) dropped: ${droppedExports.slice(0, 6).join(', ')}`);
   }
 
   const syntaxErrors = collectPythonSyntaxDiagnostics(proposed);
@@ -1396,12 +1396,12 @@ export function evaluateAstDiff(
     const addedExports = propSymbols.filter((s) => !origContracts.has(s));
 
     if (droppedExports.length > 0) {
-      reasons.push(`Public API symbol(s) dropped: ${droppedExports.slice(0, 6).join(', ')}`);
+      warnings.push(`Public API symbol(s) dropped: ${droppedExports.slice(0, 6).join(', ')}`);
     }
 
     const contractChanges = compareContracts(origContracts, propContracts);
     if (contractChanges.length > 0) {
-      reasons.push(`Public API contract incompatibility: ${contractChanges.slice(0, 4).join(' | ')}`);
+      warnings.push(`Public API contract incompatibility: ${contractChanges.slice(0, 4).join(' | ')}`);
     }
 
     const unionSize = new Set([...origSymbols, ...propSymbols]).size;

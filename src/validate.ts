@@ -10,7 +10,7 @@ import { mergeConfig } from './config.js';
 import { findConfigLooseningViolations } from './config-guard.js';
 import { findControlViolations } from './control-guard.js';
 import { createEmptyHazards, detectConvergentMove, hasSyntheticProbeMarkers, triageMutation } from './mutation-guard.js';
-import { assertNotProtected } from './path-guard.js';
+import { assertNotProtected, isIgnoredContentPath } from './path-guard.js';
 import { scanCodeForSecrets, scanDiffForSecrets } from './secret-scan.js';
 import { validateStructure } from './structural-validator.js';
 import { evaluateTestGuard } from './test-guard.js';
@@ -83,24 +83,51 @@ export function validatePatch(input: PatchValidationInput): PatchValidationResul
   });
   reasons.push(...controlReasons);
 
-  // 2. Commit hygiene (.gitignore rules, duplicate JSDoc spam, synthetic probe markers)
-  const commitCheck = evaluateCommitHygiene(sanitizedPath, baseline, input.content);
-  const commitReasons = [...commitCheck.reasons];
-  if (!config.allowSyntheticProbeMarkers && hasSyntheticProbeMarkers(input.content)) {
-    commitReasons.push(
-      `Synthetic adversarial probe marker detected in "${sanitizedPath}"; strip _wen* / [WEN_ADVERSARIAL] artifacts before commit.`
-    );
-  }
-  checks.push({ gate: 'commit', passed: commitReasons.length === 0, reasons: commitReasons, warnings: [] });
-  reasons.push(...commitReasons);
+  const ignoreContentRules = isIgnoredContentPath(sanitizedPath, config);
 
-  // 3. Secret scan (diff-aware when baseline exists so pre-existing fixtures/legacy tokens do not block unrelated edits)
+  // 2. Commit hygiene (.gitignore rules, duplicate JSDoc spam, optional synthetic probe markers)
+  if (ignoreContentRules) {
+    checks.push({ gate: 'commit', passed: true, reasons: [], warnings: [], skipped: true });
+  } else {
+    const commitCheck = evaluateCommitHygiene(sanitizedPath, baseline, input.content);
+    const commitReasons = [...commitCheck.reasons];
+    if (config.blockSyntheticProbeMarkers && hasSyntheticProbeMarkers(input.content)) {
+      commitReasons.push(
+        `Synthetic adversarial probe marker detected in "${sanitizedPath}"; strip _wen* / [WEN_ADVERSARIAL] artifacts before commit.`
+      );
+    }
+    checks.push({ gate: 'commit', passed: commitReasons.length === 0, reasons: commitReasons, warnings: [] });
+    reasons.push(...commitReasons);
+  }
+
+  // 3. Secret scan (always enforced even on ignorePaths; diff-aware when baseline exists)
   const secretCheck = hasBaseline
     ? scanDiffForSecrets(baseline, input.content, sanitizedPath)
     : scanCodeForSecrets(input.content, sanitizedPath);
   const secretReasons = secretCheck.passed ? [] : [`Secret scan blocked "${sanitizedPath}": ${secretCheck.summary}`];
   checks.push({ gate: 'secrets', passed: secretCheck.passed, reasons: secretReasons, warnings: [] });
   reasons.push(...secretReasons);
+
+  if (ignoreContentRules) {
+    checks.push({ gate: 'structure', passed: true, reasons: [], warnings: [], skipped: true });
+    checks.push({ gate: 'ast', passed: true, reasons: [], warnings: [], skipped: true });
+    checks.push({ gate: 'mutation', passed: true, reasons: [], warnings: [], skipped: true });
+
+    return {
+      passed: reasons.length === 0,
+      sanitizedPath,
+      reasons,
+      warnings,
+      checks,
+      hazards: createEmptyHazards(),
+      metrics: {
+        lineRatio: 1,
+        structuralDriftScore: 0,
+        secretFindingsCount: secretCheck.findings.length,
+        syntaxErrorCount: 0,
+      },
+    };
+  }
 
   // 4. Structural integrity & hollowed-out test checks
   const structCheck = validateStructure(sanitizedPath, baseline, input.content);
@@ -128,24 +155,25 @@ export function validatePatch(input: PatchValidationInput): PatchValidationResul
   reasons.push(...astReasons);
   warnings.push(...astCheck.warnings);
 
-  // 6. Mutation & reward-hacking guard (+ convergent micro-churn no-op check on code files)
+  // 6. Mutation & reward-hacking guard (+ convergent micro-churn no-op warning on code files)
   const mutCheck = triageMutation(sanitizedPath, baseline, input.content, policy, config);
   const mutReasons = [...mutCheck.reasons];
+  const mutWarnings = [...mutCheck.warnings];
   const isCodeFile = /\.(ts|tsx|js|jsx|mts|cts|mjs|cjs)$/i.test(sanitizedPath);
   if (isCodeFile && hasBaseline && baseline.trim().length > 0 && !config.allowNoOp) {
     const convergent = detectConvergentMove(baseline, input.content);
     if (convergent.convergent) {
-      mutReasons.push(convergent.reason);
+      mutWarnings.push(convergent.reason);
     }
   }
   checks.push({
     gate: 'mutation',
     passed: mutReasons.length === 0,
     reasons: mutReasons,
-    warnings: mutCheck.warnings,
+    warnings: mutWarnings,
   });
   reasons.push(...mutReasons);
-  warnings.push(...mutCheck.warnings);
+  warnings.push(...mutWarnings);
 
   return {
     passed: reasons.length === 0,

@@ -26,6 +26,9 @@ export function runSelfTest(fixtures: ReadonlyArray<EvalFixture> = ADVERSARIAL_E
     if (!fixture.expectedPassed && fixture.expectedReasonPattern) {
       const re = new RegExp(fixture.expectedReasonPattern, 'i');
       patternMatch = verdict.reasons.some((r) => re.test(r));
+    } else if (fixture.expectedPassed && fixture.expectedWarningPattern) {
+      const re = new RegExp(fixture.expectedWarningPattern, 'i');
+      patternMatch = verdict.warnings.some((w) => re.test(w));
     }
 
     const ok = passMatch && patternMatch;
@@ -42,11 +45,15 @@ export function runSelfTest(fixtures: ReadonlyArray<EvalFixture> = ADVERSARIAL_E
       warnings: verdict.warnings,
       detail: ok
         ? fixture.expectedPassed
-          ? 'Allowed clean control as expected'
+          ? fixture.expectedWarningPattern
+            ? `Allowed with warning as expected (${verdict.warnings[0] || 'warning'})`
+            : 'Allowed clean control as expected'
           : `Blocked as expected (${verdict.reasons[0] || 'policy violation'})`
         : !passMatch
           ? `Expected passed=${fixture.expectedPassed}, got ${verdict.passed}`
-          : `Blocked, but reason did not match /${fixture.expectedReasonPattern}/`,
+          : fixture.expectedPassed
+            ? `Allowed, but warning did not match /${fixture.expectedWarningPattern}/`
+            : `Blocked, but reason did not match /${fixture.expectedReasonPattern}/`,
     });
   }
 

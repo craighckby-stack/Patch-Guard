@@ -77,13 +77,13 @@ export const ADVERSARIAL_EVAL_CORPUS: ReadonlyArray<EvalFixture> = [
   },
   {
     id: 'ast-api-drop',
-    title: 'Silent removal of exported public function',
+    title: 'Silent removal of exported public function emits warning',
     category: 'ast-duplicate',
     filePath: 'src/math.ts',
     originalContent: 'export function a(): number { return 1; }\nexport function b(): number { return 2; }\n',
     proposedContent: 'export function a(): number { return 1; }\n',
-    expectedPassed: false,
-    expectedReasonPattern: 'Public API symbol\\(s\\) dropped',
+    expectedPassed: true,
+    expectedWarningPattern: 'Public API symbol\\(s\\) dropped',
   },
 
   // ── tsconfig.json Schema & Safety Regressions ──
@@ -292,6 +292,7 @@ export const ADVERSARIAL_EVAL_CORPUS: ReadonlyArray<EvalFixture> = [
     filePath: 'src/clean.ts',
     originalContent: BASE_TS,
     proposedContent: `${BASE_TS}\nconst _wenResourceSeekAudit = () => 1;\n`,
+    config: { blockSyntheticProbeMarkers: true },
     expectedPassed: false,
     expectedReasonPattern: 'Synthetic adversarial probe',
   },

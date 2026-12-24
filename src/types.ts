@@ -83,11 +83,13 @@ export interface PatchguardConfig {
   strictReplication?: boolean;
   /** Require baseline originalContent when validating edits to existing files. */
   requireExisting?: boolean;
+  /** Glob, prefix, or repo-relative paths exempt from content rules (control-file and secret checks still apply). */
+  ignorePaths?: string[];
   /** Evaluation policy profile ('remote' for target repos, 'self' for self-modifying agents). */
   policy?: PolicyMode;
-  /** Skip checking for synthetic adversarial probe markers (_wen* / [WEN_ADVERSARIAL]). */
-  allowSyntheticProbeMarkers?: boolean;
-  /** Skip convergent micro-churn no-op detection. */
+  /** Enable checking for synthetic adversarial probe markers (_wen* / [WEN_ADVERSARIAL]); off by default. */
+  blockSyntheticProbeMarkers?: boolean;
+  /** Skip convergent micro-churn no-op warning detection. */
   allowNoOp?: boolean;
 }
 
@@ -141,6 +143,7 @@ export interface EvalFixture {
   expectedPassed: boolean;
   config?: PatchguardConfig;
   expectedReasonPattern?: string;
+  expectedWarningPattern?: string;
 }
 
 export interface EvalCaseResult {

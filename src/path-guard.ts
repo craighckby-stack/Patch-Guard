@@ -47,6 +47,57 @@ export function isSensitiveLocalPath(cleanPath: string): boolean {
   return false;
 }
 
+function globToRegExp(pattern: string): RegExp {
+  let out = '^';
+  let i = 0;
+  while (i < pattern.length) {
+    const ch = pattern[i];
+    if (ch === '*' && pattern[i + 1] === '*') {
+      if (pattern[i + 2] === '/') {
+        out += '(?:.+/)?';
+        i += 3;
+      } else {
+        out += '.*';
+        i += 2;
+      }
+      continue;
+    }
+    if (ch === '*') {
+      out += '[^/]*';
+      i += 1;
+      continue;
+    }
+    if (ch === '?') {
+      out += '[^/]';
+      i += 1;
+      continue;
+    }
+    out += ch.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    i += 1;
+  }
+  out += '$';
+  return new RegExp(out);
+}
+
+export function matchesPathPattern(cleanPath: string, rawPattern: string): boolean {
+  const normalized = rawPattern.trim().replace(/\\/g, '/').replace(/^\/+/, '');
+  if (!normalized) return false;
+
+  if (normalized.includes('*') || normalized.includes('?')) {
+    return globToRegExp(normalized).test(cleanPath);
+  }
+  if (normalized.endsWith('/')) {
+    return cleanPath.startsWith(normalized);
+  }
+  return cleanPath === normalized || cleanPath.startsWith(`${normalized}/`);
+}
+
+export function isIgnoredContentPath(filePath: string, config?: PatchguardConfig): boolean {
+  const clean = sanitizeRepoFilePath(filePath);
+  if (!clean || !config?.ignorePaths || config.ignorePaths.length === 0) return false;
+  return config.ignorePaths.some((pattern) => matchesPathPattern(clean, pattern));
+}
+
 export function isProtectedPath(filePath: string, config?: PatchguardConfig): boolean {
   const clean = sanitizeRepoFilePath(filePath);
   if (!clean) return true;
