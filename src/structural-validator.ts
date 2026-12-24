@@ -6,6 +6,7 @@
  */
 
 import ts from 'typescript';
+import { isTestFile } from './control-guard.js';
 import { stripCommentsPreservingStrings } from './mutation-guard.js';
 import type { StructuralValidationResult } from './types.js';
 
@@ -38,17 +39,6 @@ function extractImports(code: string): Set<string> {
     if (m[1]) imports.add(m[1]);
   }
   return imports;
-}
-
-function isTestFile(filePath: string): boolean {
-  const lower = filePath.toLowerCase();
-  return (
-    lower.includes('.test.') ||
-    lower.includes('.spec.') ||
-    lower.includes('__tests__/') ||
-    lower.startsWith('test_') ||
-    lower.includes('/test_')
-  );
 }
 
 function hasAnyExt(filePath: string, exts: string[]): boolean {

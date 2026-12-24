@@ -12,17 +12,16 @@ function normalizePosix(filePath: string): string {
   return filePath.replace(/\\/g, '/').replace(/^(?:\.\/|\/)+/, '');
 }
 
+const TEST_CODE_EXT_RE = /\.(?:[cm]?[jt]sx?|py|go|rs|java|kt|rb|php|cs|c|cc|cpp|h|hpp)$/i;
+
 export function isTestFile(filePath: string): boolean {
   const lower = normalizePosix(filePath).toLowerCase();
   const base = lower.split('/').pop() || '';
-  return (
-    lower.includes('.test.') ||
-    lower.includes('.spec.') ||
-    lower.includes('__tests__/') ||
-    base.startsWith('test_') ||
-    lower.includes('/test_') ||
-    /_test\.(?:py|go|rs|ts|tsx|js|jsx|mjs|cjs)$/i.test(base)
-  );
+  if (/\.(?:test|spec)\.[cm]?[jt]sx?$/i.test(base)) return true;
+  if (/^test_.*\.py$/i.test(base)) return true;
+  if (/_test\.(?:py|go|rs)$/i.test(base)) return true;
+  if (/(?:^|\/)(?:__tests__|tests|test)\//i.test(lower) && TEST_CODE_EXT_RE.test(base)) return true;
+  return false;
 }
 
 export function isControlFile(filePath: string): boolean {

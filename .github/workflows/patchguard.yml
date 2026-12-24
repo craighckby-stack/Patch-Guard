@@ -23,3 +23,12 @@ jobs:
       - run: npm test
       - run: npm run lint
       - run: node dist/cli.js verify
+      - name: Validate changes against base commit
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          if [ -z "$BASE_SHA" ] || ! git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null; then
+            echo "::error::Base commit unavailable. Use actions/checkout with fetch-depth: 0."
+            exit 2
+          fi
+          node dist/cli.js range "$BASE_SHA"

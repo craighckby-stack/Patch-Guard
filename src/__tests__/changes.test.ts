@@ -222,6 +222,90 @@ describe('git change sets', () => {
     expect(allowedEnv.status).toBe(0);
   });
 
+  it('blocks renaming a test to a .disabled suffix', () => {
+    git('mv', 'a.test.ts', 'a.test.ts.disabled');
+    expect(reasons()).toContain('renamed out of the test suite');
+  });
+
+  it('blocks deleting a code file under tests/ or test/ even without .test. in its name', () => {
+    write('tests/b.ts', 'export const helper = () => 1;\n');
+    write('test/c.js', 'export const other = () => 2;\n');
+    git('add', 'tests/b.ts', 'test/c.js');
+    git('commit', '-qm', 'add dir tests');
+
+    git('rm', '-q', 'tests/b.ts', 'test/c.js');
+    const out = reasons();
+    expect(out).toContain('Test file "tests/b.ts"');
+    expect(out).toContain('Test file "test/c.js"');
+  });
+
+  it('does not treat non-code files in tests/ or disabled test names as test files', () => {
+    write('tests/README.md', '# Test notes\n');
+    write('src/contest/app.ts', 'export const contest = 1;\n');
+    git('add', 'tests/README.md', 'src/contest/app.ts');
+    git('commit', '-qm', 'add non-test files');
+
+    git('rm', '-q', 'tests/README.md', 'src/contest/app.ts');
+    expect(reasons()).toBe('');
+  });
+
+  it('allows checkStaged in a repo with no commits by diffing against the empty tree', () => {
+    const emptyDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pg-empty-'));
+    const prev = process.cwd();
+    try {
+      process.chdir(emptyDir);
+      git('init', '-q');
+      write('index.ts', 'export const hello = "world";\n');
+      git('add', 'index.ts');
+      const res = checkStaged();
+      expect(res).toHaveLength(1);
+      expect(res[0]?.status).toBe('A');
+      expect(res[0]?.result.passed).toBe(true);
+
+      write('bad.ts', 'export const x = eval("1");\n');
+      git('add', 'bad.ts');
+      expect(reasons(checkStaged())).toContain('eval');
+    } finally {
+      process.chdir(prev);
+      fs.rmSync(emptyDir, { recursive: true, force: true });
+    }
+  });
+
+  it('checkRange diffs against merge-base so commits added on main do not trigger false deletions', () => {
+    git('checkout', '-qb', 'feature');
+    write('feature.ts', 'export const feat = true;\n// @ts-ignore\nexport const masked = 2;\n');
+    git('add', 'feature.ts');
+    git('commit', '-qm', 'feature change');
+
+    git('checkout', '-q', '-');
+    write('main-only.test.ts', "it('main', () => { expect(2).toBe(2); });\n");
+    // Relax config on main AFTER branch point; merge-base still has strictRewardHacking: true
+    write('patchguard.json', JSON.stringify({ strictRewardHacking: false }) + '\n');
+    git('add', 'main-only.test.ts', 'patchguard.json');
+    git('commit', '-qm', 'main moves ahead');
+    const mainSha = git('rev-parse', 'HEAD').trim();
+
+    git('checkout', '-q', 'feature');
+    const res = checkRange(mainSha);
+    expect(res.map((r) => r.filePath)).toEqual(['feature.ts']);
+    expect(reasons(res)).toMatch(/@ts-ignore/i);
+  });
+
+  it('checkRange and CLI range exit 2 when there is no merge base (unrelated histories)', () => {
+    const defaultBranch = git('branch', '--show-current').trim();
+    git('checkout', '--orphan', 'orphan-branch');
+    git('rm', '-rfq', '.');
+    write('other.ts', 'export const orphan = 1;\n');
+    git('add', 'other.ts');
+    git('commit', '-qm', 'orphan root');
+    const orphanSha = git('rev-parse', 'HEAD').trim();
+
+    git('checkout', '-q', defaultBranch);
+    expect(() => checkRange(orphanSha)).toThrow(/merge base/i);
+    const cliRes = runCli(['range', orphanSha], dir);
+    expect(cliRes.status).toBe(2);
+  });
+
   it('MCP validate_patch uses the file on disk as the baseline when it exists', () => {
     const resp = handleMcpMessage({
       jsonrpc: '2.0',

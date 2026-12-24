@@ -61,6 +61,42 @@ function resolveCommit(ref: string, cwd: string): string {
   }
 }
 
+function isUnbornHead(cwd: string): boolean {
+  try {
+    const inside = runGit(['rev-parse', '--is-inside-work-tree'], cwd).trim();
+    if (inside !== 'true') return false;
+  } catch {
+    return false;
+  }
+  try {
+    runGit(['rev-parse', '--verify', '--quiet', 'HEAD'], cwd);
+    return false;
+  } catch {
+    return true;
+  }
+}
+
+function getEmptyTreeHash(cwd: string): string {
+  return execFileSync('git', ['hash-object', '-t', 'tree', '--stdin'], {
+    cwd,
+    input: '',
+    encoding: 'utf8',
+    stdio: ['pipe', 'pipe', 'pipe'],
+  }).trim();
+}
+
+function resolveMergeBase(baseSha: string, headSha: string, cwd: string): string {
+  try {
+    const mergeBase = runGit(['merge-base', baseSha, headSha], cwd).trim();
+    if (!mergeBase) {
+      throw new Error(`No merge base found between "${baseSha}" and "${headSha}".`);
+    }
+    return mergeBase;
+  } catch {
+    throw new Error(`No merge base found between "${baseSha}" and "${headSha}".`);
+  }
+}
+
 function gitObjectExists(spec: string, cwd: string): boolean {
   try {
     execFileSync('git', ['cat-file', '-e', spec], {
@@ -436,6 +472,11 @@ function checkChanges(
 
 export function checkStaged(options: ChangeCheckOptions = {}): ChangeCheckResult[] {
   const cwd = path.resolve(options.cwd ?? process.cwd());
+  if (isUnbornHead(cwd)) {
+    const emptyTree = getEmptyTreeHash(cwd);
+    const diffOutput = runGit(['diff', '--cached', '--name-status', '-z', '-M', emptyTree], cwd);
+    return checkChanges(diffOutput, emptyTree, '', options);
+  }
   const baseSha = resolveCommit('HEAD', cwd);
   const diffOutput = runGit(['diff', '--cached', '--name-status', '-z', '-M'], cwd);
   return checkChanges(diffOutput, baseSha, '', options);
@@ -445,6 +486,7 @@ export function checkRange(baseRef: string, options: ChangeCheckOptions = {}): C
   const cwd = path.resolve(options.cwd ?? process.cwd());
   const baseSha = resolveCommit(baseRef, cwd);
   const headSha = resolveCommit('HEAD', cwd);
-  const diffOutput = runGit(['diff', '--name-status', '-z', '-M', baseSha, headSha], cwd);
-  return checkChanges(diffOutput, baseSha, headSha, options);
+  const mergeBaseSha = resolveMergeBase(baseSha, headSha, cwd);
+  const diffOutput = runGit(['diff', '--name-status', '-z', '-M', mergeBaseSha, headSha], cwd);
+  return checkChanges(diffOutput, mergeBaseSha, headSha, options);
 }
