@@ -6,7 +6,6 @@
  */
 
 import fs from 'node:fs';
-import path from 'node:path';
 import readline from 'node:readline';
 import { loadConfig, mergeConfig } from './config.js';
 import { resolveConfinedPath } from './path-guard.js';
@@ -50,7 +49,8 @@ const TOOL_DEFINITIONS = [
   },
   {
     name: 'check_file',
-    description: 'Read a file on disk inside the current workspace and validate it with patchguard.',
+    description:
+      'Read-only inspection of an existing file on disk inside the current workspace (runs path, secrets, structure, AST, syntax, and mutation checks; skips diff-based control-file/config-loosening checks — use validate_patch before modifying files).',
     inputSchema: {
       type: 'object',
       properties: {
@@ -94,10 +94,12 @@ function handleToolCall(name: string, args: Record<string, unknown>): {
     if (name === 'validate_patch') {
       const filePath = typeof args.filePath === 'string' ? args.filePath : '';
       const content = typeof args.content === 'string' ? args.content : '';
-      let originalContent = typeof args.originalContent === 'string' ? args.originalContent : '';
+      let hasBaseline = typeof args.originalContent === 'string';
+      let originalContent = hasBaseline ? (args.originalContent as string) : undefined;
       const confined = resolveConfinedPath(process.cwd(), filePath);
       if (confined && fs.existsSync(confined) && fs.statSync(confined).isFile()) {
         originalContent = fs.readFileSync(confined, 'utf8');
+        hasBaseline = true;
       }
       const diskConfig = loadConfig(process.cwd());
       const config = mergeConfig({
@@ -105,7 +107,7 @@ function handleToolCall(name: string, args: Record<string, unknown>): {
         ...(typeof args.strictRewardHacking === 'boolean' ? { strictRewardHacking: args.strictRewardHacking } : {}),
         ...(typeof args.requireExisting === 'boolean' ? { requireExisting: args.requireExisting } : {}),
       });
-      const verdict = validatePatch({ filePath, content, originalContent, config });
+      const verdict = validatePatch({ filePath, content, originalContent, hasBaseline, config });
       return {
         content: [{ type: 'text', text: JSON.stringify(verdict, null, 2) }],
         isError: !verdict.passed,
@@ -114,21 +116,20 @@ function handleToolCall(name: string, args: Record<string, unknown>): {
 
     if (name === 'check_file') {
       const filePath = typeof args.filePath === 'string' ? args.filePath : '';
-      const root = path.resolve(process.cwd());
-      const resolved = path.resolve(root, filePath);
-      if (!resolved.startsWith(root + path.sep) && resolved !== root) {
+      const confined = resolveConfinedPath(process.cwd(), filePath);
+      if (!confined) {
         return {
           content: [{ type: 'text', text: JSON.stringify({ passed: false, reasons: ['Path escapes workspace root.'] }) }],
           isError: true,
         };
       }
-      if (!fs.existsSync(resolved)) {
+      if (!fs.existsSync(confined) || !fs.statSync(confined).isFile()) {
         return {
           content: [{ type: 'text', text: JSON.stringify({ passed: false, reasons: [`File not found: ${filePath}`] }) }],
           isError: true,
         };
       }
-      const content = fs.readFileSync(resolved, 'utf8');
+      const content = fs.readFileSync(confined, 'utf8');
       const diskConfig = loadConfig(process.cwd());
       const config = mergeConfig({
         ...diskConfig,
@@ -137,11 +138,30 @@ function handleToolCall(name: string, args: Record<string, unknown>): {
       const verdict = validatePatch({
         filePath,
         content,
+        hasBaseline: false,
         config,
         allowControlChanges: true,
       });
+      const inspectionReport = {
+        mode: 'read-only-inspection',
+        skippedGates: ['control'],
+        note: 'Read-only inspection skips control-file and config-loosening diff checks; use validate_patch before modifying files.',
+        ...verdict,
+        checks: verdict.checks.map((check) =>
+          check.gate === 'control'
+            ? {
+                ...check,
+                skipped: true,
+                warnings: [
+                  ...check.warnings,
+                  'Skipped during read-only check_file inspection; use validate_patch for change approval.',
+                ],
+              }
+            : check
+        ),
+      };
       return {
-        content: [{ type: 'text', text: JSON.stringify(verdict, null, 2) }],
+        content: [{ type: 'text', text: JSON.stringify(inspectionReport, null, 2) }],
         isError: !verdict.passed,
       };
     }

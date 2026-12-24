@@ -67,6 +67,7 @@ export interface GateCheckSummary {
   passed: boolean;
   reasons: string[];
   warnings: string[];
+  skipped?: boolean;
 }
 
 export interface PatchguardConfig {
@@ -94,6 +95,8 @@ export interface PatchValidationInput {
   filePath: string;
   content: string;
   originalContent?: string;
+  /** Explicit indicator of whether a baseline file exists (distinguishes an existing 0-byte file from a missing/new file). */
+  hasBaseline?: boolean;
   requireExisting?: boolean;
   policy?: PolicyMode;
   config?: PatchguardConfig;

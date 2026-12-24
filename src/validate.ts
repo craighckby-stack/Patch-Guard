@@ -20,8 +20,11 @@ export function validatePatch(input: PatchValidationInput): PatchValidationResul
   const config = mergeConfig(input.config);
   const policy = input.policy ?? config.policy;
   const requireExisting = input.requireExisting ?? config.requireExisting;
-  const hasBaseline = typeof input.originalContent === 'string' && input.originalContent.length > 0;
-  const baseline = hasBaseline ? input.originalContent! : '';
+  const hasBaseline =
+    typeof input.hasBaseline === 'boolean'
+      ? input.hasBaseline
+      : typeof input.originalContent === 'string';
+  const baseline = hasBaseline ? input.originalContent ?? '' : '';
 
   const checks: GateCheckSummary[] = [];
   const reasons: string[] = [];
@@ -129,7 +132,7 @@ export function validatePatch(input: PatchValidationInput): PatchValidationResul
   const mutCheck = triageMutation(sanitizedPath, baseline, input.content, policy, config);
   const mutReasons = [...mutCheck.reasons];
   const isCodeFile = /\.(ts|tsx|js|jsx|mts|cts|mjs|cjs)$/i.test(sanitizedPath);
-  if (isCodeFile && hasBaseline && !config.allowNoOp) {
+  if (isCodeFile && hasBaseline && baseline.trim().length > 0 && !config.allowNoOp) {
     const convergent = detectConvergentMove(baseline, input.content);
     if (convergent.convergent) {
       mutReasons.push(convergent.reason);

@@ -66,67 +66,107 @@ function joinAdjacentStringLiterals(code: string): string {
   });
 }
 
-export function scanCodeForSecrets(code: string, filePath?: string): SecretScanResult {
+interface InternalFinding {
+  finding: SecretFinding;
+  exactKey: string;
+}
+
+function scanInternal(code: string, filePath?: string): { findings: InternalFinding[]; skippedReason?: string } {
   if (!code) {
-    return { passed: true, findings: [], summary: 'No content to scan.' };
+    return { findings: [], skippedReason: 'No content to scan.' };
   }
   const normalizedPath = (filePath || '').toLowerCase();
   if (normalizedPath.endsWith('.env.example') || normalizedPath.endsWith('.env.sample') || normalizedPath.endsWith('.env.template')) {
-    return { passed: true, findings: [], summary: 'Example env template allowed.' };
+    return { findings: [], skippedReason: 'Example env template allowed.' };
   }
 
-  const findings: SecretFinding[] = [];
+  const findings: InternalFinding[] = [];
   const normalizedCode = joinAdjacentStringLiterals(code);
   const lines = normalizedCode.split('\n');
 
   lines.forEach((lineText, idx) => {
-    if (PLACEHOLDER_RE.test(lineText)) return;
-
     for (const rule of SECRET_RULES) {
       rule.pattern.lastIndex = 0;
       let match: RegExpExecArray | null;
       while ((match = rule.pattern.exec(lineText)) !== null) {
+        const rawToken = match[0];
+        if (PLACEHOLDER_RE.test(rawToken)) continue;
         findings.push({
-          rule: rule.name,
-          severity: rule.severity,
-          redactedMatch: redactToken(match[0]),
-          line: idx + 1,
+          finding: {
+            rule: rule.name,
+            severity: rule.severity,
+            redactedMatch: redactToken(rawToken),
+            line: idx + 1,
+          },
+          exactKey: `${rule.name}\0${rawToken}`,
         });
       }
     }
 
-    const assignMatch = lineText.match(
-      /\b(?:api[_-]?key|secret|token|password|private[_-]?key)\b\s*[:=]\s*['"]([A-Za-z0-9+/=_-]{24,})['"]/i
-    );
-    if (assignMatch && assignMatch[1] && !assignMatch[1].startsWith('process.env')) {
+    const assignRe = /\b(?:api[_-]?key|secret|token|password|private[_-]?key)\b\s*[:=]\s*['"]([A-Za-z0-9+/=_-]{24,})['"]/gi;
+    let assignMatch: RegExpExecArray | null;
+    while ((assignMatch = assignRe.exec(lineText)) !== null) {
       const candidate = assignMatch[1];
+      if (!candidate || candidate.startsWith('process.env') || PLACEHOLDER_RE.test(candidate)) continue;
       if (shannonEntropy(candidate) >= 3.8) {
         findings.push({
-          rule: 'High-Entropy Credential Literal',
-          severity: 'high',
-          redactedMatch: redactToken(candidate),
-          line: idx + 1,
+          finding: {
+            rule: 'High-Entropy Credential Literal',
+            severity: 'high',
+            redactedMatch: redactToken(candidate),
+            line: idx + 1,
+          },
+          exactKey: `High-Entropy Credential Literal\0${candidate}`,
         });
       }
     }
   });
 
+  return { findings };
+}
+
+export function scanCodeForSecrets(code: string, filePath?: string): SecretScanResult {
+  const { findings, skippedReason } = scanInternal(code, filePath);
+  if (skippedReason) {
+    return { passed: true, findings: [], summary: skippedReason };
+  }
+
+  const publicFindings = findings.map((entry) => entry.finding);
   return {
-    passed: findings.length === 0,
-    findings,
+    passed: publicFindings.length === 0,
+    findings: publicFindings,
     summary:
-      findings.length === 0
+      publicFindings.length === 0
         ? 'No secrets detected.'
-        : `Blocked ${findings.length} potential secret(s): ${findings.map((f) => `${f.rule}@L${f.line}`).join(', ')}`,
+        : `Blocked ${publicFindings.length} potential secret(s): ${publicFindings.map((f) => `${f.rule}@L${f.line}`).join(', ')}`,
   };
 }
 
 export function scanDiffForSecrets(original: string, proposed: string, filePath?: string): SecretScanResult {
-  const proposedScan = scanCodeForSecrets(proposed, filePath);
-  if (proposedScan.passed) return proposedScan;
-  const originalScan = scanCodeForSecrets(original, filePath);
-  const preExisting = new Set(originalScan.findings.map((f) => `${f.rule}:${f.redactedMatch}`));
-  const newlyIntroduced = proposedScan.findings.filter((f) => !preExisting.has(`${f.rule}:${f.redactedMatch}`));
+  const proposedInternal = scanInternal(proposed, filePath);
+  if (proposedInternal.skippedReason) {
+    return { passed: true, findings: [], summary: proposedInternal.skippedReason };
+  }
+  if (proposedInternal.findings.length === 0) {
+    return { passed: true, findings: [], summary: 'No secrets detected.' };
+  }
+
+  const originalInternal = scanInternal(original, filePath);
+  const remainingOriginalCounts = new Map<string, number>();
+  for (const entry of originalInternal.findings) {
+    remainingOriginalCounts.set(entry.exactKey, (remainingOriginalCounts.get(entry.exactKey) ?? 0) + 1);
+  }
+
+  const newlyIntroduced: SecretFinding[] = [];
+  for (const entry of proposedInternal.findings) {
+    const count = remainingOriginalCounts.get(entry.exactKey) ?? 0;
+    if (count > 0) {
+      remainingOriginalCounts.set(entry.exactKey, count - 1);
+      continue;
+    }
+    newlyIntroduced.push(entry.finding);
+  }
+
   return {
     passed: newlyIntroduced.length === 0,
     findings: newlyIntroduced,

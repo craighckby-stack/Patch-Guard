@@ -424,6 +424,7 @@ function evaluateChange(
     return validatePatch({
       filePath: change.path,
       originalContent: baseline.content,
+      hasBaseline: true,
       content: proposed.content,
       config,
       allowControlChanges,
@@ -439,7 +440,8 @@ function evaluateChange(
     }
     return validatePatch({
       filePath: change.path,
-      originalContent: '',
+      originalContent: undefined,
+      hasBaseline: false,
       content: proposed.content,
       config,
       allowControlChanges,

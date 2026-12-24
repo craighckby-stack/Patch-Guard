@@ -39,14 +39,28 @@ describe('patchguard deterministic guards', () => {
     const clean = 'export const EXAMPLE = "MY_API_KEY_PLACEHOLDER";\n';
     expect(scanCodeForSecrets(clean).passed).toBe(true);
 
-    const leaked = 'export const KEY = "ghp_1234567890abcdef1234567890abcdef";\n';
+    const fakeGhPat = ['ghp', '1234567890abcdef1234567890abcdef'].join('_');
+    const leaked = `export const KEY = "${fakeGhPat}";\n`;
     const scan = scanCodeForSecrets(leaked);
     expect(scan.passed).toBe(false);
     expect(scan.findings[0]?.redactedMatch).toContain('…');
     expect(scan.findings[0]?.redactedMatch).not.toContain('1234567890abcdef1234567890abcdef');
 
+    // Placeholder words elsewhere on the same line must never exempt a real credential
+    const sameLineWithPlaceholder = `const dummy = "x"; const real = "${fakeGhPat}"; // example\n`;
+    expect(scanCodeForSecrets(sameLineWithPlaceholder).passed).toBe(false);
+
+    // A placeholder token itself remains allowed
+    const placeholderToken = `export const KEY = "${['ghp', 'example_placeholder_1234567890'].join('_')}";\n`;
+    expect(scanCodeForSecrets(placeholderToken).passed).toBe(true);
+
+    // Diff-aware scanning allows unchanged legacy secrets, but blocks duplicate copies or prefix/suffix collisions
     expect(scanDiffForSecrets(leaked, leaked).passed).toBe(true);
     expect(scanDiffForSecrets(clean, leaked).passed).toBe(false);
+    expect(scanDiffForSecrets(leaked, `${leaked}export const COPY = "${fakeGhPat}";\n`).passed).toBe(false);
+
+    const samePrefixSuffix = ['ghp', '12345zzzzzzzzzzzzzzzzzzzzzzcdef'].join('_');
+    expect(scanDiffForSecrets(leaked, `${leaked}export const OTHER = "${samePrefixSuffix}";\n`).passed).toBe(false);
 
     const legacyEdit = validatePatch({
       filePath: 'src/legacy.ts',
@@ -54,6 +68,23 @@ describe('patchguard deterministic guards', () => {
       content: `${leaked}export const EXTRA = 1;\n`,
     });
     expect(legacyEdit.passed).toBe(true);
+  });
+
+  it('distinguishes an existing 0-byte baseline from a missing baseline under requireExisting', () => {
+    const missingBaseline = validatePatch({
+      filePath: 'src/empty.ts',
+      content: 'export const x = 1;\n',
+      requireExisting: true,
+    });
+    expect(missingBaseline.passed).toBe(false);
+
+    const zeroByteBaseline = validatePatch({
+      filePath: 'src/empty.ts',
+      originalContent: '',
+      content: 'export const x = 1;\n',
+      requireExisting: true,
+    });
+    expect(zeroByteBaseline.passed).toBe(true);
   });
 
   it('respects custom protectedPaths and strictRewardHacking config', () => {
@@ -117,6 +148,22 @@ describe('patchguard MCP server protocol', () => {
     }) as { result?: { isError?: boolean; content?: Array<{ text: string }> } };
     expect(selftestCall?.result?.isError).toBe(false);
     expect(selftestCall?.result?.content?.[0]?.text).toContain('"ok": true');
+
+    const checkFileCall = mcpDispatch({
+      jsonrpc: '2.0',
+      id: 5,
+      method: 'tools/call',
+      params: { name: 'check_file', arguments: { filePath: 'package.json' } },
+    }) as { result?: { isError?: boolean; content?: Array<{ text: string }> } };
+    expect(checkFileCall?.result?.isError).toBe(false);
+    const checkReport = JSON.parse(checkFileCall?.result?.content?.[0]?.text ?? '{}') as {
+      mode?: string;
+      skippedGates?: string[];
+      checks?: Array<{ gate: string; skipped?: boolean }>;
+    };
+    expect(checkReport.mode).toBe('read-only-inspection');
+    expect(checkReport.skippedGates).toEqual(['control']);
+    expect(checkReport.checks?.find((c) => c.gate === 'control')?.skipped).toBe(true);
   });
 });
 

@@ -184,11 +184,12 @@ function main(): number {
     const baselineFlag = getFlagValue(rest, '--baseline');
     const virtualPath = getFlagValue(rest, '--path') || path.relative(process.cwd(), resolved).replace(/\\/g, '/');
     const content = fs.readFileSync(resolved, 'utf8');
-    const originalContent = baselineFlag ? fs.readFileSync(path.resolve(process.cwd(), baselineFlag), 'utf8') : '';
+    const originalContent = baselineFlag ? fs.readFileSync(path.resolve(process.cwd(), baselineFlag), 'utf8') : undefined;
 
     const result = validatePatch({
       filePath: virtualPath,
       originalContent,
+      hasBaseline: Boolean(baselineFlag),
       content,
       config,
       allowControlChanges: allowControlChanges || !baselineFlag,
@@ -216,6 +217,7 @@ function main(): number {
     const result = validatePatch({
       filePath: virtualPath,
       originalContent,
+      hasBaseline: true,
       content,
       config,
       allowControlChanges,
