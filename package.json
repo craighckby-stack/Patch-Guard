@@ -1,0 +1,60 @@
+{
+  "name": "patchguard",
+  "version": "1.0.0",
+  "type": "module",
+  "license": "MIT",
+  "description": "100% deterministic, offline patch & commit firewall for LLM coding agents, CI pipelines, and Git hooks.",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "bin": {
+    "patchguard": "./dist/cli.js",
+    "patchguard-mcp": "./dist/mcp.js"
+  },
+  "files": [
+    "dist",
+    "templates",
+    "action.yml",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "dev": "tsx server.ts",
+    "build": "tsc -p tsconfig.build.json && chmod +x dist/cli.js dist/mcp.js",
+    "start": "node --experimental-strip-types server.ts",
+    "type-check": "tsc --noEmit",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "verify": "tsx src/cli.ts verify",
+    "lint": "eslint src server.ts --max-warnings 0"
+  },
+  "dependencies": {
+    "typescript": "^5.4.5"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "eslint": "^9.0.0",
+    "tsx": "^4.19.0",
+    "typescript-eslint": "^8.0.0",
+    "vitest": "^2.1.9"
+  },
+  "engines": {
+    "node": ">=20.14.0"
+  },
+  "keywords": [
+    "llm",
+    "guardrails",
+    "patch-firewall",
+    "mcp",
+    "ast",
+    "reward-hacking",
+    "pre-commit",
+    "security",
+    "typescript"
+  ]
+}

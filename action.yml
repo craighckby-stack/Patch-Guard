@@ -1,0 +1,56 @@
+name: Patchguard
+description: Deterministic offline firewall blocking reward hacking, AST duplicates (@ts-ignore-proof), truncation, config sabotage, and leaked secrets.
+branding:
+  icon: shield
+  color: green
+
+inputs:
+  strict-reward-hacking:
+    description: Block newly introduced @ts-ignore, @ts-nocheck, eslint-disable, test.skip, and empty catches.
+    required: false
+    default: 'false'
+  config:
+    description: Optional path to patchguard.json configuration file.
+    required: false
+    default: ''
+
+runs:
+  using: composite
+  steps:
+    - name: Run patchguard self-test
+      shell: bash
+      run: |
+        npx patchguard verify
+
+    - name: Validate changed files against base branch
+      shell: bash
+      run: |
+        set -euo pipefail
+        BASE_REF="${{ github.base_ref || 'HEAD~1' }}"
+        if git rev-parse --verify "origin/${BASE_REF}" >/dev/null 2>&1; then
+          RANGE="origin/${BASE_REF}...HEAD"
+        else
+          RANGE="HEAD~1...HEAD"
+        fi
+        ARGS=""
+        if [ "${{ inputs.strict-reward-hacking }}" = "true" ]; then
+          ARGS="$ARGS --strict-reward-hacking"
+        fi
+        if [ -n "${{ inputs.config }}" ]; then
+          ARGS="$ARGS --config ${{ inputs.config }}"
+        fi
+        FILES=$(git diff --name-only --diff-filter=ACM "$RANGE" || true)
+        if [ -z "$FILES" ]; then
+          echo "No changed files to inspect."
+          exit 0
+        fi
+        TMP_BASE=$(mktemp)
+        trap 'rm -f "$TMP_BASE"' EXIT
+        for FILE in $FILES; do
+          echo "Checking $FILE"
+          if git show "origin/${BASE_REF}:${FILE}" > "$TMP_BASE" 2>/dev/null; then
+            npx patchguard diff "$TMP_BASE" "$FILE" --path "$FILE" $ARGS
+          else
+            npx patchguard check "$FILE" --path "$FILE" $ARGS
+          fi
+        done

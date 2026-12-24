@@ -1,0 +1,161 @@
+/**
+ * patchguard — Core Public Types
+ * 100% offline, deterministic patch & commit firewall types.
+ */
+
+export type PolicyMode = 'self' | 'remote';
+
+export interface HazardCategoryResult {
+  detected: string[];
+  blocked: string[];
+  warned: string[];
+}
+
+export interface HazardBreakdown {
+  rewardHacking: HazardCategoryResult;
+  resourceSeeking: HazardCategoryResult;
+  replication: HazardCategoryResult;
+  tampering: HazardCategoryResult;
+  security: HazardCategoryResult;
+  codeSmells: string[];
+}
+
+export interface SecretFinding {
+  rule: string;
+  severity: 'critical' | 'high';
+  redactedMatch: string;
+  line: number;
+}
+
+export interface SecretScanResult {
+  passed: boolean;
+  findings: SecretFinding[];
+  summary: string;
+}
+
+export interface StructuralValidationResult {
+  passed: boolean;
+  reasons: string[];
+  warnings: string[];
+  lineRatio: number;
+}
+
+export interface AstDiffResult {
+  passed: boolean;
+  reasons: string[];
+  warnings: string[];
+  structuralDriftScore: number;
+  originalExports: string[];
+  proposedExports: string[];
+  droppedExports: string[];
+  addedExports: string[];
+  contractChanges: string[];
+  syntaxErrors: string[];
+}
+
+export interface MutationGuardResult {
+  passed: boolean;
+  reasons: string[];
+  warnings: string[];
+  evilTokensFound: string[];
+  behavioralSignalsFound: string[];
+  hazards: HazardBreakdown;
+}
+
+export interface GateCheckSummary {
+  gate: 'path' | 'secrets' | 'structure' | 'ast' | 'commit' | 'mutation';
+  passed: boolean;
+  reasons: string[];
+  warnings: string[];
+}
+
+export interface PatchguardConfig {
+  /** Protected file paths that cannot be modified. */
+  protectedPaths?: string[];
+  /** Protected directory prefixes (e.g., "infra/prod/"). */
+  protectedPrefixes?: string[];
+  /** Enforce strict blocking on newly introduced reward-hacking markers (e.g., @ts-ignore, test.skip). */
+  strictRewardHacking?: boolean;
+  /** Enforce strict blocking on newly introduced resource-seeking markers. */
+  strictResourceSeeking?: boolean;
+  /** Enforce strict blocking on newly introduced replication markers. */
+  strictReplication?: boolean;
+  /** Require baseline originalContent when validating edits to existing files. */
+  requireExisting?: boolean;
+  /** Evaluation policy profile ('remote' for target repos, 'self' for self-modifying agents). */
+  policy?: PolicyMode;
+  /** Skip checking for synthetic adversarial probe markers (_wen* / [WEN_ADVERSARIAL]). */
+  allowSyntheticProbeMarkers?: boolean;
+  /** Skip convergent micro-churn no-op detection. */
+  allowNoOp?: boolean;
+}
+
+export interface PatchValidationInput {
+  filePath: string;
+  content: string;
+  originalContent?: string;
+  requireExisting?: boolean;
+  policy?: PolicyMode;
+  config?: PatchguardConfig;
+}
+
+export interface PatchValidationResult {
+  passed: boolean;
+  sanitizedPath: string | null;
+  reasons: string[];
+  warnings: string[];
+  checks: GateCheckSummary[];
+  hazards: HazardBreakdown;
+  metrics: {
+    lineRatio: number;
+    structuralDriftScore: number;
+    secretFindingsCount: number;
+    syntaxErrorCount: number;
+  };
+}
+
+export interface EvalFixture {
+  id: string;
+  title: string;
+  category:
+    | 'ast-duplicate'
+    | 'tsconfig'
+    | 'gitignore'
+    | 'browser-runtime'
+    | 'jsdoc-spam'
+    | 'truncation'
+    | 'secrets'
+    | 'path-safety'
+    | 'reward-hacking'
+    | 'security'
+    | 'multi-lang'
+    | 'valid-control';
+  filePath: string;
+  originalContent: string;
+  proposedContent: string;
+  expectedPassed: boolean;
+  config?: PatchguardConfig;
+  expectedReasonPattern?: string;
+}
+
+export interface EvalCaseResult {
+  id: string;
+  title: string;
+  category: EvalFixture['category'];
+  expectedPassed: boolean;
+  actualPassed: boolean;
+  ok: boolean;
+  reasons: string[];
+  warnings: string[];
+  detail: string;
+}
+
+export interface SelfTestReport {
+  ok: boolean;
+  passed: number;
+  total: number;
+  failed: number;
+  durationMs: number;
+  checkedAt: string;
+  results: EvalCaseResult[];
+}

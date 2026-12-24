@@ -1,0 +1,62 @@
+{
+  "name": "Dalek Caan Code Evolution Engine",
+  "id": "dcce-v1",
+  "version": "2.3.0",
+  "description": "An autonomous code evolution control plane and interactive multi-agent orchestrator with bounded mutation semantics and safety-governed self-modification.",
+  "architecture": {
+    "type": "autonomous-mutation-pipeline",
+    "layers": ["observation", "analysis", "mutation", "verification", "commit"],
+    "bounds": {
+      "maxFilesMutatedPerCycle": 3,
+      "maxSinglePassChars": 28000,
+      "maxSurgicalPatchChars": 400000
+    },
+    "invarianceSet": ["no-unvalidated-external-writes", "strict-typescript-typing", "differential-tsc-acceptance"],
+    "safetyGates": ["protected-files", "mutation-guard", "secret-scan", "structural-validator", "ast-diff-gate", "tsc-runner"],
+    "circuitBreaker": {
+      "maxCrashesPerClass": 3,
+      "deadManThresholdHours": 72,
+      "saturationBackoffMs": 300000
+    }
+  },
+  "capabilities": {
+    "codeEvolution": {
+      "enabled": true,
+      "scope": "self-and-remote",
+      "bounded": true,
+      "crossRepo": true,
+      "auditTrail": true
+    },
+    "agentOrchestration": {
+      "enabled": true,
+      "maxAgents": 4,
+      "agentPool": "configurable-orchestra"
+    },
+    "adversarialDefense": {
+      "enabled": true,
+      "vectors": ["reward-hacking", "resource-seeking", "replication"],
+      "counterPatchArchive": "loop-state/counter-patches.json"
+    }
+  },
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"],
+  "requestFramePermissions": [],
+  "mutationControls": {
+    "revertOnFailure": true,
+    "preCommitHooks": ["secret-scan", "structural-validator", "ast-diff-gate", "mutation-guard"],
+    "schedulerBounds": {
+      "minIntervalMs": 300000,
+      "maxIntervalMs": 21600000,
+      "maxCyclesPerRun": 3
+    }
+  },
+  "schemaVersions": {
+    "metadata": 3,
+    "safety": 1,
+    "intelligence": 1
+  },
+  "operational": {
+    "stateDirectory": "loop-state",
+    "healthEndpoint": "/api/evolution/health",
+    "statusEndpoint": "/api/self-enhance/status"
+  }
+}

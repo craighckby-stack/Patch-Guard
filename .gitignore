@@ -1,0 +1,96 @@
+# Node.js Ecosystem
+node_modules/
+.next/
+out/
+.cache/
+build/
+dist/
+*.tsbuildinfo
+
+# Package Managers
+yarn.lock
+pnpm-lock.yaml
+.npm/_cacache/
+.yarn/
+
+# Build & Runtime Artifacts
+.vercel/
+.netlify/
+.storage/
+.env*
+!.env.example
+AGENTS.md
+
+# Logs, Metrics, and Telemetry (High Rigor Exclusion)
+telemetry/
+analytics/
+metrics/
+logs/
+*.log
+logging_output/
+
+# Environment examples stay tracked via !.env.example above
+
+# IDE & Editor Artifacts
+.DS_Store
+.idea/
+*.suo
+*.user
+*.swp
+*.swo
+.vscode/
+*.code-workspace
+*.code-workspace
+
+# Secrets and Compliance (Hardened from Git-Secret-PII-Sanitizer)
+.secret/
+.compliance/
+secrets/
+sca-results/
+*.pem
+*.key
+*.pub
+*.gpg
+*.asc
+
+# Data & Model Artifacts (ML/RAG Context)
+*.pkl
+*.pt
+*.pth
+*.h5
+*.keras
+*.joblib/
+/embeddings/
+/models/
+.vector_db/
+/faiss_index/
+*.sqlite3
+*.sqlite
+*.db
+*.sqlite-db
+*.redis
+*.rdb
+
+# Operating System & Miscellaneous (Media/Binaries)
+Thumbs.db
+desktop.ini
+*.tmp
+*.temp
+
+# Framework Specific Hygiene
+.svelte-kit/
+nuxt/
+.dart_tool/
+.flutter/
+.target/
+Cargo.lock
+
+# OS-Specific Artifacts
+*.tmp
+*.temp
+*.swp
+*.swo
+
+# Process Artifacts
+.pid
+*.pid
