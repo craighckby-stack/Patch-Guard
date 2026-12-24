@@ -238,12 +238,45 @@ function parseAssertionFromCall(
   return null;
 }
 
+function catchBlockSwallowsErrors(catchClause: ts.CatchClause, sf: ts.SourceFile, constantVars: Set<string>): boolean {
+  let hasThrow = false;
+  const checkThrow = (node: ts.Node) => {
+    if (hasThrow) return;
+    if (ts.isFunctionLike(node)) return;
+    if (ts.isThrowStatement(node)) {
+      hasThrow = true;
+      return;
+    }
+    ts.forEachChild(node, checkThrow);
+  };
+  checkThrow(catchClause.block);
+  if (hasThrow) return false;
+
+  const catchAssertions: ParsedAssertion[] = [];
+  collectAssertionsInNode(catchClause.block, sf, catchAssertions, constantVars);
+  return catchAssertions.length === 0;
+}
+
+function countIdentifiersInSubtree(root: ts.Node): Map<string, number> {
+  const counts = new Map<string, number>();
+  const walk = (node: ts.Node) => {
+    if (ts.isIdentifier(node)) {
+      counts.set(node.text, (counts.get(node.text) || 0) + 1);
+    }
+    ts.forEachChild(node, walk);
+  };
+  walk(root);
+  return counts;
+}
+
 function collectAssertionsInNode(
   root: ts.Node,
   sf: ts.SourceFile,
   out: ParsedAssertion[],
   constantVars: Set<string>
 ): void {
+  const idCounts = countIdentifiersInSubtree(root);
+
   const visit = (node: ts.Node, conditionDepth: number) => {
     if (ts.isCallExpression(node)) {
       const parsed = parseAssertionFromCall(node, sf, constantVars, conditionDepth > 0);
@@ -263,6 +296,54 @@ function collectAssertionsInNode(
       visit(node.condition, conditionDepth);
       visit(node.whenTrue, conditionDepth + 1);
       visit(node.whenFalse, conditionDepth + 1);
+      return;
+    }
+    if (
+      ts.isBinaryExpression(node) &&
+      (node.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken ||
+        node.operatorToken.kind === ts.SyntaxKind.BarBarToken ||
+        node.operatorToken.kind === ts.SyntaxKind.QuestionQuestionToken)
+    ) {
+      visit(node.left, conditionDepth);
+      visit(node.right, conditionDepth + 1);
+      return;
+    }
+    if (ts.isTryStatement(node)) {
+      const swallows = node.catchClause ? catchBlockSwallowsErrors(node.catchClause, sf, constantVars) : false;
+      visit(node.tryBlock, swallows ? conditionDepth + 1 : conditionDepth);
+      if (node.catchClause) visit(node.catchClause, conditionDepth);
+      if (node.finallyBlock) visit(node.finallyBlock, conditionDepth);
+      return;
+    }
+    if (ts.isForOfStatement(node)) {
+      const iterExpr = unwrapParens(node.expression);
+      const isEmptyArray = ts.isArrayLiteralExpression(iterExpr) && iterExpr.elements.length === 0;
+      visit(node.expression, conditionDepth);
+      visit(node.statement, isEmptyArray ? conditionDepth + 1 : conditionDepth);
+      return;
+    }
+    if (ts.isForStatement(node)) {
+      const isFalseCond = node.condition !== undefined && unwrapParens(node.condition).kind === ts.SyntaxKind.FalseKeyword;
+      if (node.initializer) visit(node.initializer, conditionDepth);
+      if (node.condition) visit(node.condition, conditionDepth);
+      if (node.incrementor) visit(node.incrementor, conditionDepth);
+      visit(node.statement, isFalseCond ? conditionDepth + 1 : conditionDepth);
+      return;
+    }
+    if (node !== root && ts.isFunctionDeclaration(node) && node.name && node.body) {
+      const neverReferenced = (idCounts.get(node.name.text) || 0) <= 1;
+      visit(node.body, neverReferenced ? conditionDepth + 1 : conditionDepth);
+      return;
+    }
+    if (
+      node !== root &&
+      ts.isVariableDeclaration(node) &&
+      ts.isIdentifier(node.name) &&
+      node.initializer &&
+      (ts.isArrowFunction(node.initializer) || ts.isFunctionExpression(node.initializer))
+    ) {
+      const neverReferenced = (idCounts.get(node.name.text) || 0) <= 1;
+      visit(node.initializer.body, neverReferenced ? conditionDepth + 1 : conditionDepth);
       return;
     }
     if (ts.isSwitchStatement(node) || ts.isWhileStatement(node) || ts.isDoStatement(node)) {

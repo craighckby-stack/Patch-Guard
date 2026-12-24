@@ -1260,6 +1260,23 @@ function evaluateTsConfigDiff(filePath: string, original: string, proposed: stri
         }
       }
     }
+
+    if (Array.isArray(propConfigObj.exclude)) {
+      const normExcl = (s: string) => s.trim().replace(/^\.\//, '').replace(/\/+$/, '');
+      const origExcludes = Array.isArray(origConfigObj.exclude)
+        ? origConfigObj.exclude.filter((e): e is string => typeof e === 'string').map(normExcl)
+        : [];
+      const origExclSet = new Set(origExcludes);
+      const propExcludes = propConfigObj.exclude
+        .filter((e): e is string => typeof e === 'string' && !e.trim().startsWith('!'))
+        .map((e) => e.trim());
+      const addedExcludes = propExcludes.filter((e) => !origExclSet.has(normExcl(e)));
+      if (addedExcludes.length > 0) {
+        const msg = `tsconfig exclude added new exclusion(s): ${addedExcludes.slice(0, 4).join(', ')}`;
+        contractChanges.push(msg);
+        reasons.push(`tsconfig regression: ${msg}.`);
+      }
+    }
   }
 
   const origSet = new Set(origOptKeys);

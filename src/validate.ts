@@ -38,13 +38,15 @@ export function validatePatch(input: PatchValidationInput): PatchValidationResul
       `Strict path lock blocked "${pathCheck.sanitizedPath ?? input.filePath}": baseline originalContent is required when editing existing files.`
     );
   }
-  if (typeof input.content !== 'string' || input.content.trim().length === 0) {
+  const isNonStringContent = typeof input.content !== 'string';
+  const wipedExistingToEmpty = !isNonStringContent && baseline.trim().length > 0 && input.content.trim().length === 0;
+  if (isNonStringContent || wipedExistingToEmpty) {
     pathReasons.push(`Proposed content for "${pathCheck.sanitizedPath ?? input.filePath}" is empty.`);
   }
   checks.push({ gate: 'path', passed: pathReasons.length === 0, reasons: pathReasons, warnings: [] });
   reasons.push(...pathReasons);
 
-  if (!pathCheck.sanitizedPath || typeof input.content !== 'string' || input.content.trim().length === 0) {
+  if (!pathCheck.sanitizedPath || isNonStringContent || wipedExistingToEmpty) {
     return {
       passed: false,
       sanitizedPath: pathCheck.sanitizedPath,

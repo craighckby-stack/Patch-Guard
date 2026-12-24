@@ -22,13 +22,22 @@ jobs:
       - run: npm run build
       - run: npm test
       - run: npm run lint
-      - run: node dist/cli.js verify
-      - name: Validate changes against base commit
+      - name: Validate changes using base-branch guard
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
         run: |
-          if [ -z "$BASE_SHA" ] || ! git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null; then
+          set -euo pipefail
+          if [ -z "$BASE_SHA" ] || [ "$BASE_SHA" = "0000000000000000000000000000000000000000" ] || ! git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null; then
             echo "::error::Base commit unavailable. Use actions/checkout with fetch-depth: 0."
             exit 2
           fi
-          node dist/cli.js range "$BASE_SHA"
+          BASE_DIR=$(mktemp -d)
+          cleanup() {
+            git worktree remove --force "$BASE_DIR" 2>/dev/null || rm -rf "$BASE_DIR"
+          }
+          trap cleanup EXIT
+          git worktree add --detach "$BASE_DIR" "$BASE_SHA"
+          npm --prefix "$BASE_DIR" ci --ignore-scripts
+          npm --prefix "$BASE_DIR" run build
+          node "$BASE_DIR/dist/cli.js" verify
+          node "$BASE_DIR/dist/cli.js" range "$BASE_SHA"

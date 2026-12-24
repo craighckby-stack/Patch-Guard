@@ -6,9 +6,19 @@
 
 import ts from 'typescript';
 
-const CONTROL_CONFIG_FILES = new Set(['patchguard.json', '.patchguardrc.json']);
+const CONTROL_CONFIG_FILES = new Set([
+  'patchguard.json',
+  '.patchguardrc.json',
+  '.gitlab-ci.yml',
+  '.gitlab-ci.yaml',
+  'makefile',
+  'gnumakefile',
+  'pytest.ini',
+  '.pytest.ini',
+  '.eslintignore',
+]);
 const ACTION_MANIFEST_FILES = new Set(['action.yml', 'action.yaml']);
-const TOOL_CONFIG_RE = /^(?:\.eslintrc(?:\.(?:json|js|cjs|mjs|yml|yaml))?|eslint\.config\.(?:js|cjs|mjs|ts)|vitest\.config\.(?:js|cjs|mjs|ts|mts|cts)|jest\.config\.(?:json|js|cjs|mjs|ts))$/i;
+const TOOL_CONFIG_RE = /^(?:\.eslintrc(?:\.(?:json|js|cjs|mjs|yml|yaml))?|eslint\.config\.(?:js|cjs|mjs|ts)|vitest\.config\.(?:js|cjs|mjs|ts|mts|cts)|jest\.config\.(?:json|js|cjs|mjs|ts)|\.mocharc\.(?:json|js|cjs|mjs|yml|yaml)|playwright\.config\.(?:ts|js|mjs|cjs|mts|cts))$/i;
 const PROTECTED_SCRIPT_RE = /^(?:(?:pre|post)?(?:test|lint|type-?check|build|verify|check))(?:[:_-].*)?$/i;
 const PROTECTED_PACKAGE_KEYS = ['jest', 'eslintConfig'] as const;
 
@@ -34,7 +44,14 @@ export function isControlFile(filePath: string): boolean {
   if (CONTROL_CONFIG_FILES.has(base)) return true;
   if (ACTION_MANIFEST_FILES.has(base)) return true;
   if (TOOL_CONFIG_RE.test(base)) return true;
-  if (lower.startsWith('.github/workflows/') || lower.startsWith('.github/actions/')) return true;
+  if (
+    lower.startsWith('.github/workflows/') ||
+    lower.startsWith('.github/actions/') ||
+    lower.startsWith('.husky/') ||
+    lower.includes('/.husky/')
+  ) {
+    return true;
+  }
   return false;
 }
 
@@ -107,6 +124,14 @@ export function findControlViolations(
           } else if (propScripts[name] !== origCmd) {
             violations.push(
               `Protected script "${name}" in "${normalized}" was modified; requires human approval (--allow-control-changes).`
+            );
+          }
+        }
+        if (propScripts) {
+          for (const name of Object.keys(propScripts)) {
+            if (!PROTECTED_SCRIPT_RE.test(name) || name in origScripts) continue;
+            violations.push(
+              `Protected script "${name}" in "${normalized}" was added; requires human approval (--allow-control-changes).`
             );
           }
         }

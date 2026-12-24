@@ -10,6 +10,7 @@
  *   patchguard init-hooks
  */
 
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { checkRange, checkStaged, type ChangeCheckResult } from './changes.js';
@@ -81,7 +82,7 @@ Usage:
   patchguard staged [--json] [--strict-reward-hacking] [--allow-control-changes] [--config <path>]
   patchguard range <base-ref> [--json] [--strict-reward-hacking] [--allow-control-changes] [--config <path>]
   patchguard verify [--json]
-  patchguard init-hooks
+  patchguard init-hooks [--force]
 
 Exit codes:
   0  All checks passed
@@ -228,13 +229,45 @@ function main(): number {
   }
 
   if (command === 'init-hooks') {
-    const gitHooksDir = path.resolve(process.cwd(), '.git/hooks');
+    let gitHooksDir = path.resolve(process.cwd(), '.git/hooks');
+    if (!fs.existsSync(gitHooksDir)) {
+      try {
+        const resolvedHooks = execFileSync('git', ['rev-parse', '--git-path', 'hooks'], {
+          cwd: process.cwd(),
+          encoding: 'utf8',
+          stdio: ['ignore', 'pipe', 'pipe'],
+        }).trim();
+        if (resolvedHooks) {
+          gitHooksDir = path.resolve(process.cwd(), resolvedHooks);
+        }
+      } catch {
+        // Handled below
+      }
+    }
     if (!fs.existsSync(gitHooksDir)) {
       console.error('No .git/hooks directory found. Run inside a Git repository.');
       return 2;
     }
     const hookPath = path.join(gitHooksDir, 'pre-commit');
-    const hookScript = '#!/usr/bin/env sh\nset -e\nnpx patchguard staged\n';
+    const force = rest.includes('--force');
+    if (fs.existsSync(hookPath) && !force) {
+      console.error(
+        `Existing pre-commit hook found at ${hookPath}. Refusing to overwrite without --force.`
+      );
+      return 2;
+    }
+    const hookScript = [
+      '#!/usr/bin/env sh',
+      'set -e',
+      'if [ -x "./node_modules/.bin/patchguard" ]; then',
+      '  exec ./node_modules/.bin/patchguard staged',
+      'elif command -v patchguard >/dev/null 2>&1; then',
+      '  exec patchguard staged',
+      'else',
+      '  exec npx --no-install @craighckby-stack/patchguard staged',
+      'fi',
+      '',
+    ].join('\n');
     fs.writeFileSync(hookPath, hookScript, { mode: 0o755 });
     console.log(`Installed pre-commit hook at ${hookPath}`);
     return 0;

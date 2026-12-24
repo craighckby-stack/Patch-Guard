@@ -2,7 +2,7 @@
 
 Before finishing any code change or opening a pull request, run `patchguard`:
 
-- **Via CLI:** `npx patchguard staged` (or `npx patchguard check <file> --baseline <orig>`)
+- **Via CLI:** `npx --no-install patchguard staged` (or `npx @craighckby-stack/patchguard check <file> --baseline <orig>`)
 - **Via MCP:** Call `validate_patch` before writing files, and `run_guard_selftest` to confirm guards are active.
 
 If `patchguard` blocks a patch, fix the root cause reported in `reasons[]`. Never:

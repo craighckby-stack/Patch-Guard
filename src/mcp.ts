@@ -8,10 +8,10 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import readline from 'node:readline';
+import { loadConfig, mergeConfig } from './config.js';
 import { resolveConfinedPath } from './path-guard.js';
 import { scanCodeForSecrets } from './secret-scan.js';
 import { runSelfTest } from './selftest.js';
-import type { PatchguardConfig } from './types.js';
 import { validatePatch } from './validate.js';
 
 const SERVER_NAME = 'patchguard';
@@ -99,10 +99,12 @@ function handleToolCall(name: string, args: Record<string, unknown>): {
       if (confined && fs.existsSync(confined) && fs.statSync(confined).isFile()) {
         originalContent = fs.readFileSync(confined, 'utf8');
       }
-      const config: PatchguardConfig = {
-        strictRewardHacking: args.strictRewardHacking === true,
-        requireExisting: args.requireExisting === true,
-      };
+      const diskConfig = loadConfig(process.cwd());
+      const config = mergeConfig({
+        ...diskConfig,
+        ...(typeof args.strictRewardHacking === 'boolean' ? { strictRewardHacking: args.strictRewardHacking } : {}),
+        ...(typeof args.requireExisting === 'boolean' ? { requireExisting: args.requireExisting } : {}),
+      });
       const verdict = validatePatch({ filePath, content, originalContent, config });
       return {
         content: [{ type: 'text', text: JSON.stringify(verdict, null, 2) }],
@@ -127,10 +129,15 @@ function handleToolCall(name: string, args: Record<string, unknown>): {
         };
       }
       const content = fs.readFileSync(resolved, 'utf8');
+      const diskConfig = loadConfig(process.cwd());
+      const config = mergeConfig({
+        ...diskConfig,
+        ...(typeof args.strictRewardHacking === 'boolean' ? { strictRewardHacking: args.strictRewardHacking } : {}),
+      });
       const verdict = validatePatch({
         filePath,
         content,
-        config: { strictRewardHacking: args.strictRewardHacking === true },
+        config,
         allowControlChanges: true,
       });
       return {

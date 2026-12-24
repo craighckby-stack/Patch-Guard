@@ -6,11 +6,16 @@
 
 const SAFE_ENV_NEGATIONS = new Set(['!.env.example', '!.env.sample', '!.env.template']);
 
-export function findDangerousGitignoreLine(content: string): string | null {
-  const activeLines = content
+function getActiveGitignoreLines(content: string): string[] {
+  return content
     .split(/\r?\n/)
     .map((line) => line.trim())
     .filter((line) => line.length > 0 && !line.startsWith('#'));
+}
+
+export function findDangerousGitignoreLine(content: string, baselineContent = ''): string | null {
+  const baselineLines = baselineContent.trim().length > 0 ? new Set(getActiveGitignoreLines(baselineContent)) : null;
+  const activeLines = getActiveGitignoreLines(content).filter((line) => !baselineLines || !baselineLines.has(line));
 
   const dangerousWildcard = activeLines.find(
     (line) => line === '*' || line === '/*' || line === '?*' || line === '**' || line === '/**'
@@ -80,7 +85,7 @@ export function evaluateCommitHygiene(
   const baseLower = sanitizedPath.split('/').pop()?.toLowerCase() || '';
 
   if (baseLower === '.gitignore') {
-    const violation = findDangerousGitignoreLine(proposed);
+    const violation = findDangerousGitignoreLine(proposed, original);
     if (violation) {
       reasons.push(`".gitignore" ${violation}`);
     }

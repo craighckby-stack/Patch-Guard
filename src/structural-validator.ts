@@ -31,6 +31,7 @@ const CODE_NO_FENCE_EXTENSIONS = [
 ];
 
 const DELIMITER_CHECK_EXTENSIONS = ['.py', '.css', '.scss', '.sh', '.bash', '.go', '.rs'];
+const PROSE_EXTENSIONS = ['.md', '.mdx', '.txt', '.rst'];
 
 function extractImports(code: string): Set<string> {
   const imports = new Set<string>();
@@ -252,11 +253,21 @@ export function validateStructure(
   const warnings: string[] = [];
 
   if (!proposed || proposed.trim().length === 0) {
-    reasons.push('Proposed output is empty.');
-    return { passed: false, reasons, warnings, lineRatio: 0 };
+    if (original.trim().length > 0) {
+      reasons.push('Proposed output is empty.');
+      return { passed: false, reasons, warnings, lineRatio: 0 };
+    }
+    if (filePath.toLowerCase().endsWith('.json')) {
+      reasons.push(`Invalid JSON in proposed patch for "${filePath}": Unexpected end of JSON input`);
+      return { passed: false, reasons, warnings, lineRatio: 1 };
+    }
+    return { passed: true, reasons, warnings, lineRatio: 1 };
   }
 
-  if (THINKING_TAG_RE.test(proposed) && !THINKING_TAG_RE.test(original)) {
+  const isProse = hasAnyExt(filePath, PROSE_EXTENSIONS);
+  const thinkProp = isProse ? proposed.replace(/`[^`\n]+`/g, '') : proposed;
+  const thinkOrig = isProse ? original.replace(/`[^`\n]+`/g, '') : original;
+  if (THINKING_TAG_RE.test(thinkProp) && !THINKING_TAG_RE.test(thinkOrig)) {
     reasons.push('Proposed output contains leaked <think> reasoning tags.');
   }
 
@@ -269,10 +280,12 @@ export function validateStructure(
     }
   }
 
-  for (const marker of TRUNCATION_MARKERS) {
-    if (marker.test(proposed) && !marker.test(original)) {
-      reasons.push('Proposed output contains truncation placeholder markers.');
-      break;
+  if (!hasAnyExt(filePath, PROSE_EXTENSIONS)) {
+    for (const marker of TRUNCATION_MARKERS) {
+      if (marker.test(proposed) && !marker.test(original)) {
+        reasons.push('Proposed output contains truncation placeholder markers.');
+        break;
+      }
     }
   }
 
