@@ -69,16 +69,16 @@ function renderHtml(): string {
         <h1>patchguard</h1>
         <p class="sub">100% deterministic, offline patch &amp; commit firewall for LLM coding agents, CI, and Git hooks.</p>
       </div>
-      <span class="pill">${report.passed}/${report.total} EVALS PASSED · ${report.durationMs}ms</span>
+      <span class="pill">${report.passed}/${report.total} EVALS PASSED · FN ${(report.scorecard.falseNegativeRate * 100).toFixed(1)}% · FP ${(report.scorecard.falsePositiveRate * 100).toFixed(1)}% · ${report.durationMs}ms</span>
     </header>
 
     <section class="grid">
       <div class="card">
         <h3>CLI &amp; Pre-Commit Hook</h3>
-        <pre>npx patchguard verify
-npx patchguard check src/file.ts --baseline orig.ts
-npx patchguard staged
-npx patchguard init-hooks</pre>
+        <pre>npx --no-install patchguard verify
+npx --no-install patchguard check src/file.ts --baseline orig.ts
+npx --no-install patchguard staged
+npx --no-install patchguard init-hooks</pre>
       </div>
       <div class="card">
         <h3>MCP Server (stdio JSON-RPC)</h3>
@@ -86,14 +86,14 @@ npx patchguard init-hooks</pre>
   "mcpServers": {
     "patchguard": {
       "command": "npx",
-      "args": ["patchguard-mcp"]
+      "args": ["-p", "@craighckby-stack/patchguard", "patchguard-mcp"]
     }
   }
 }</pre>
       </div>
       <div class="card">
         <h3>Library API</h3>
-        <pre>import { validatePatch } from 'patchguard';
+        <pre>import { validatePatch } from '@craighckby-stack/patchguard';
 
 const res = validatePatch({
   filePath: 'src/app.ts',

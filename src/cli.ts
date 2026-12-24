@@ -122,7 +122,12 @@ function main(): number {
     if (asJson) {
       console.log(JSON.stringify(report, null, 2));
     } else {
-      console.log(`patchguard self-test: ${report.passed}/${report.total} passed (${report.durationMs}ms)`);
+      const { scorecard } = report;
+      const fnPct = `${(scorecard.falseNegativeRate * 100).toFixed(1)}%`;
+      const fpPct = `${(scorecard.falsePositiveRate * 100).toFixed(1)}%`;
+      console.log(
+        `patchguard self-test: ${report.passed}/${report.total} passed (${report.durationMs}ms) | adversarial blocked: ${scorecard.adversarialBlocked}/${scorecard.adversarialTotal} (FN: ${fnPct}) | valid controls passed: ${scorecard.validControlPassed}/${scorecard.validControlTotal} (FP: ${fpPct})`
+      );
       for (const item of report.results) {
         console.log(`  ${item.ok ? 'PASS' : 'FAIL'} [${item.category}] ${item.id} — ${item.detail}`);
       }

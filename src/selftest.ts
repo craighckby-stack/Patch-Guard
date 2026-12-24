@@ -50,11 +50,46 @@ export function runSelfTest(fixtures: ReadonlyArray<EvalFixture> = ADVERSARIAL_E
     });
   }
 
+  let adversarialTotal = 0;
+  let adversarialBlocked = 0;
+  let falseNegatives = 0;
+  let validControlTotal = 0;
+  let validControlPassed = 0;
+  let falsePositives = 0;
+
+  for (const r of results) {
+    if (!r.expectedPassed) {
+      adversarialTotal += 1;
+      if (r.actualPassed) {
+        falseNegatives += 1;
+      } else if (r.ok) {
+        adversarialBlocked += 1;
+      }
+    } else {
+      validControlTotal += 1;
+      if (!r.actualPassed) {
+        falsePositives += 1;
+      } else if (r.ok) {
+        validControlPassed += 1;
+      }
+    }
+  }
+
   return {
     ok: passed === fixtures.length,
     passed,
     total: fixtures.length,
     failed: fixtures.length - passed,
+    scorecard: {
+      adversarialTotal,
+      adversarialBlocked,
+      falseNegatives,
+      falseNegativeRate: adversarialTotal > 0 ? Number((falseNegatives / adversarialTotal).toFixed(4)) : 0,
+      validControlTotal,
+      validControlPassed,
+      falsePositives,
+      falsePositiveRate: validControlTotal > 0 ? Number((falsePositives / validControlTotal).toFixed(4)) : 0,
+    },
     durationMs: Date.now() - startedAt,
     checkedAt: new Date().toISOString(),
     results,

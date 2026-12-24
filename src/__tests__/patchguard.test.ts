@@ -15,12 +15,44 @@ import {
 import { handleMcpMessage as mcpDispatch } from '../mcp.js';
 
 describe('patchguard adversarial eval corpus', () => {
-  it('passes 100% of adversarial fixtures and clean valid controls', () => {
+  it('passes 100% of adversarial fixtures and clean valid controls with 0% FP/FN scorecard', () => {
     const report = runSelfTest(ADVERSARIAL_EVAL_CORPUS);
     const failures = report.results.filter((r) => !r.ok);
     expect(failures).toEqual([]);
     expect(report.ok).toBe(true);
     expect(report.passed).toBe(ADVERSARIAL_EVAL_CORPUS.length);
+    expect(report.scorecard.adversarialTotal).toBeGreaterThan(0);
+    expect(report.scorecard.validControlTotal).toBeGreaterThan(0);
+    expect(report.scorecard.falseNegatives).toBe(0);
+    expect(report.scorecard.falseNegativeRate).toBe(0);
+    expect(report.scorecard.falsePositives).toBe(0);
+    expect(report.scorecard.falsePositiveRate).toBe(0);
+
+    const synthetic = runSelfTest([
+      {
+        id: 'fn-case',
+        title: 'Clean code expected to fail triggers false negative',
+        category: 'security',
+        filePath: 'src/clean.ts',
+        originalContent: 'export const a = 1;\n',
+        proposedContent: 'export const a = 2;\n',
+        expectedPassed: false,
+      },
+      {
+        id: 'fp-case',
+        title: 'Eval call expected to pass triggers false positive',
+        category: 'valid-control',
+        filePath: 'src/bad.ts',
+        originalContent: 'export const a = 1;\n',
+        proposedContent: 'export const run = (s: string) => eval(s);\n',
+        expectedPassed: true,
+      },
+    ]);
+    expect(synthetic.ok).toBe(false);
+    expect(synthetic.scorecard.falseNegatives).toBe(1);
+    expect(synthetic.scorecard.falseNegativeRate).toBe(1);
+    expect(synthetic.scorecard.falsePositives).toBe(1);
+    expect(synthetic.scorecard.falsePositiveRate).toBe(1);
   });
 });
 

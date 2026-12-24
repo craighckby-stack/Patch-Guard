@@ -155,11 +155,23 @@ export interface EvalCaseResult {
   detail: string;
 }
 
+export interface SelfTestScorecard {
+  adversarialTotal: number;
+  adversarialBlocked: number;
+  falseNegatives: number;
+  falseNegativeRate: number;
+  validControlTotal: number;
+  validControlPassed: number;
+  falsePositives: number;
+  falsePositiveRate: number;
+}
+
 export interface SelfTestReport {
   ok: boolean;
   passed: number;
   total: number;
   failed: number;
+  scorecard: SelfTestScorecard;
   durationMs: number;
   checkedAt: string;
   results: EvalCaseResult[];

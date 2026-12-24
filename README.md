@@ -1,5 +1,7 @@
 # patchguard
 
+[![patchguard-ci](https://github.com/craighckby-stack/Patch-Guard/actions/workflows/patchguard.yml/badge.svg)](https://github.com/craighckby-stack/Patch-Guard/actions/workflows/patchguard.yml)
+
 A **deterministic, offline** guardrail that catches coding agents trying to cheat their way to a passing build: deleted or hollowed-out tests, loosened configs, disabled CI, suppressed errors, and leaked secrets.
 
 `patchguard` **complements** `tsc`, your linter, and your test suite—it does **not** catch type errors or wrong business logic.
