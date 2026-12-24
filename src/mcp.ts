@@ -14,7 +14,7 @@ import { runSelfTest } from './selftest.js';
 import { validatePatch } from './validate.js';
 
 const SERVER_NAME = 'patchguard';
-const SERVER_VERSION = '1.0.2';
+const SERVER_VERSION = '1.0.3';
 const PROTOCOL_VERSION = '2024-11-05';
 
 interface JsonRpcRequest {

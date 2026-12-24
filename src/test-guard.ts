@@ -82,9 +82,18 @@ function isConstantExpression(expr: ts.Expression, constantVars?: Set<string>): 
 
 function collectConstantBindings(root: ts.Node, parentConstants?: Set<string>): Set<string> {
   const reassigned = new Set<string>();
+  const declaredInScope = new Set<string>();
   const candidates: Array<{ name: string; init: ts.Expression }> = [];
 
-  const scan = (node: ts.Node) => {
+  if (ts.isFunctionLike(root)) {
+    for (const param of root.parameters) {
+      if (ts.isIdentifier(param.name)) {
+        declaredInScope.add(param.name.text);
+      }
+    }
+  }
+
+  const scanReassignments = (node: ts.Node) => {
     if (ts.isBinaryExpression(node)) {
       const op = node.operatorToken.kind;
       if (
@@ -103,14 +112,33 @@ function collectConstantBindings(root: ts.Node, parentConstants?: Set<string>): 
       ts.isIdentifier(node.operand)
     ) {
       reassigned.add(node.operand.text);
-    } else if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer) {
-      candidates.push({ name: node.name.text, init: node.initializer });
     }
-    ts.forEachChild(node, scan);
+    ts.forEachChild(node, scanReassignments);
   };
-  scan(root);
+  scanReassignments(root);
+
+  const scanDirectDeclarations = (node: ts.Node) => {
+    if (node !== root && ts.isFunctionLike(node)) {
+      return;
+    }
+    if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name)) {
+      declaredInScope.add(node.name.text);
+      if (node.initializer) {
+        candidates.push({ name: node.name.text, init: node.initializer });
+      }
+    }
+    ts.forEachChild(node, scanDirectDeclarations);
+  };
+  scanDirectDeclarations(root);
 
   const constants = new Set<string>(parentConstants ?? []);
+  for (const name of declaredInScope) {
+    constants.delete(name);
+  }
+  for (const name of reassigned) {
+    constants.delete(name);
+  }
+
   let changed = true;
   while (changed) {
     changed = false;
@@ -417,7 +445,7 @@ function extractTests(filePath: string, code: string): { tests: ParsedTest[]; mo
 
   const fileConstants = collectConstantBindings(sf);
 
-  const visit = (node: ts.Node) => {
+  const visit = (node: ts.Node, scopeConstants: Set<string>) => {
     if (ts.isCallExpression(node)) {
       const matched = matchTestCall(node.expression);
       if (matched) {
@@ -431,14 +459,17 @@ function extractTests(filePath: string, code: string): { tests: ParsedTest[]; mo
         );
         if (matched.kind === 'describe') {
           describeStack.push(title);
-          if (callback) visit(callback.body);
+          if (callback) {
+            const describeConstants = collectConstantBindings(callback.body, scopeConstants);
+            visit(callback.body, describeConstants);
+          }
           describeStack.pop();
           return;
         }
         const assertions: ParsedAssertion[] = [];
         let earlyReturn = false;
         if (callback) {
-          const testConstants = collectConstantBindings(callback.body, fileConstants);
+          const testConstants = collectConstantBindings(callback.body, scopeConstants);
           collectAssertionsInNode(callback.body, sf, assertions, testConstants);
           earlyReturn = hasEarlyReturnBeforeAssertion(callback.body, sf);
         }
@@ -453,10 +484,10 @@ function extractTests(filePath: string, code: string): { tests: ParsedTest[]; mo
         return;
       }
     }
-    ts.forEachChild(node, visit);
+    ts.forEachChild(node, (child) => visit(child, scopeConstants));
   };
 
-  visit(sf);
+  visit(sf, fileConstants);
   return { tests, modifiers };
 }
 

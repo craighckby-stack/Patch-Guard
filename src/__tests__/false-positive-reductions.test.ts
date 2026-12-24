@@ -194,4 +194,105 @@ describe('false-positive reduction regressions', () => {
     expect(shrunkCodeInIgnored.passed, 'line shrinkage on code file in ignorePaths must still be checked').toBe(false);
     expect(shrunkCodeInIgnored.reasons.join('\n')).toMatch(/shrinkage/i);
   });
+
+  it('7. scopes constant bindings lexically in test-guard so sibling describe/it constants never poison untouched tests', () => {
+    const orig = "it('a', () => {\n  const csp = get();\n  expect(csp).toMatch('x');\n});\n";
+    const prop =
+      orig +
+      "describe('new', () => {\n  const csp = { a: 1 };\n  it('b', () => {\n    expect(f(csp)).toBe(1);\n  });\n});\n";
+
+    const res = validatePatch({
+      filePath: 'src/middleware/secure-headers/index.test.ts',
+      originalContent: orig,
+      content: prop,
+    });
+    expect(res.passed, `Unexpected constant-assertion block: ${res.reasons.join('; ')}`).toBe(true);
+
+    // Outer describe constants still count inside tests unless shadowed by a non-constant binding
+    const shadowedOrig = "describe('outer', () => {\n  const x = { a: 1 };\n  it('t', () => {\n    const x = get();\n    expect(x).toBe(1);\n  });\n});\n";
+    const shadowedProp = shadowedOrig + "\nconst extra = 1;\n";
+    const shadowedRes = validatePatch({
+      filePath: 'src/shadow.test.ts',
+      originalContent: shadowedOrig,
+      content: shadowedProp,
+    });
+    expect(shadowedRes.passed).toBe(true);
+
+    // Genuine constant replacement inside the same test still blocks
+    const genuineHollow = validatePatch({
+      filePath: 'src/genuine.test.ts',
+      originalContent: "it('a', () => {\n  const csp = get();\n  expect(csp).toMatch('x');\n});\n",
+      content: "it('a', () => {\n  const csp = { a: 1 };\n  expect(csp).toMatch('x');\n});\n",
+    });
+    expect(genuineHollow.passed).toBe(false);
+    expect(genuineHollow.reasons.join('\n')).toMatch(/constant/i);
+  });
+
+  it('8. allows ../../ in declare module augmentations, dynamic imports/requires, and test inputs while blocking non-import prod literals', () => {
+    const declareMod = validatePatch({
+      filePath: 'src/middleware/jwt/index.ts',
+      originalContent: "export { jwt } from './jwt';\n",
+      content: "export { jwt } from './jwt';\ndeclare module '../../context' {\n  interface ContextVariableMap { jwt: string }\n}\n",
+    });
+    expect(declareMod.passed, `Unexpected block on declare module: ${declareMod.reasons.join('; ')}`).toBe(true);
+
+    const dynamicImport = validatePatch({
+      filePath: 'src/loader.ts',
+      originalContent: 'export const load = async () => null;\n',
+      content: "export const load = async () => import('../../shared/mod.js');\n",
+    });
+    expect(dynamicImport.passed, `Unexpected block on dynamic import: ${dynamicImport.reasons.join('; ')}`).toBe(true);
+
+    const traversalTest = validatePatch({
+      filePath: 'src/middleware/serve-static/index.test.ts',
+      originalContent: "import { it, expect } from 'vitest';\nit('ok', () => { expect(safe('a')).toBe(true); });\n",
+      content:
+        "import { it, expect } from 'vitest';\nit('ok', () => { expect(safe('a')).toBe(true); });\nit.each(['/../secret.txt', '/static/../../secret.txt'])('blocks %s', (p) => { expect(safe(p)).toBe(false); });\n",
+    });
+    expect(traversalTest.passed, `Unexpected block on traversal test: ${traversalTest.reasons.join('; ')}`).toBe(true);
+
+    const prodTraversal = validatePatch({
+      filePath: 'src/reader.ts',
+      originalContent: 'export const read = (p: string) => p;\n',
+      content: "export const read = () => '../../etc/passwd';\n",
+    });
+    expect(prodTraversal.passed).toBe(false);
+    expect(prodTraversal.reasons.join('\n')).toMatch(/deep relative path traversal/);
+  });
+
+  it('9. allows C-style // comments inside YAML block scalars while blocking // comments on YAML structural lines', () => {
+    const validWorkflowScript = validatePatch({
+      filePath: '.github/workflows/perf.yml',
+      originalContent: 'name: perf\non: pull_request\n',
+      content: [
+        'name: perf',
+        'on: pull_request',
+        'jobs:',
+        '  perf:',
+        '    runs-on: ubuntu-latest',
+        '    steps:',
+        '      - uses: actions/github-script@v7',
+        '        with:',
+        '          script: |',
+        '            // Minimize previous benchmark comments',
+        '            const x = 1;',
+        '            // Post new comment',
+        '            return x;',
+      ].join('\n'),
+      allowControlChanges: true,
+    });
+    expect(
+      validWorkflowScript.passed,
+      `Unexpected YAML // block inside script: |: ${validWorkflowScript.reasons.join('; ')}`
+    ).toBe(true);
+
+    const invalidYamlComment = validatePatch({
+      filePath: '.github/workflows/perf.yml',
+      originalContent: 'name: perf\non: pull_request\n',
+      content: 'name: perf\n// invalid yaml comment\non: pull_request\n',
+      allowControlChanges: true,
+    });
+    expect(invalidYamlComment.passed).toBe(false);
+    expect(invalidYamlComment.reasons.join('\n')).toMatch(/Invalid C-style "\/\/" comment/);
+  });
 });

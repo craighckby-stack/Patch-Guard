@@ -7,6 +7,7 @@
 
 import ts from 'typescript';
 import { getScriptKind, parseTsAst } from './ast-diff-gate.js';
+import { isTestFile } from './control-guard.js';
 import type {
   HazardBreakdown,
   HazardCategoryResult,
@@ -485,6 +486,20 @@ function incCount(map: Map<string, number>, key: string): void {
   map.set(key, (map.get(key) || 0) + 1);
 }
 
+function isModuleSpecifierStringLiteral(node: ts.StringLiteral | ts.NoSubstitutionTemplateLiteral): boolean {
+  const parent = node.parent;
+  if (!parent) return false;
+  if (ts.isImportDeclaration(parent) || ts.isExportDeclaration(parent)) return true;
+  if (ts.isModuleDeclaration(parent) && parent.name === node) return true;
+  if (ts.isExternalModuleReference(parent) && parent.expression === node) return true;
+  if (ts.isLiteralTypeNode(parent) && parent.parent && ts.isImportTypeNode(parent.parent)) return true;
+  if (ts.isCallExpression(parent) && parent.arguments[0] === node) {
+    if (parent.expression.kind === ts.SyntaxKind.ImportKeyword) return true;
+    if (ts.isIdentifier(parent.expression) && parent.expression.text === 'require') return true;
+  }
+  return false;
+}
+
 function collectJsTsAstFindings(filePath: string, code: string): {
   counts: Map<string, number>;
   intervalDelta: number;
@@ -747,7 +762,7 @@ function collectJsTsAstFindings(filePath: string, code: string): {
     }
 
     if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) {
-      if (node.text.includes('../../') && !ts.isImportDeclaration(node.parent) && !ts.isExportDeclaration(node.parent)) {
+      if (!isTestFile(filePath) && node.text.includes('../../') && !isModuleSpecifierStringLiteral(node)) {
         deepRelativePathLiteral = true;
       }
     }

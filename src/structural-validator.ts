@@ -244,6 +244,50 @@ export function checkBalancedDelimiters(code: string, isPythonOrShell: boolean):
   return issues;
 }
 
+function extractYamlStructuralLines(yaml: string): string[] {
+  const lines = yaml.split(/\r?\n/);
+  const structural: string[] = [];
+  let inBlockScalar = false;
+  let blockParentIndent = -1;
+  let blockContentIndent = -1;
+
+  for (const line of lines) {
+    const trimmed = line.trim();
+    const indent = line.search(/\S/);
+
+    if (inBlockScalar) {
+      if (trimmed.length === 0) {
+        continue;
+      }
+      if (blockContentIndent === -1) {
+        if (indent > blockParentIndent) {
+          blockContentIndent = indent;
+          continue;
+        }
+        inBlockScalar = false;
+      } else if (indent >= blockContentIndent) {
+        continue;
+      } else {
+        inBlockScalar = false;
+      }
+    }
+
+    structural.push(line);
+
+    if (trimmed.length === 0 || trimmed.startsWith('#')) {
+      continue;
+    }
+    const withoutComment = line.replace(/\s+#.*$/, '').trimEnd();
+    if (/(?::|-)\s*[|>][+-]?\d*\s*$/.test(withoutComment)) {
+      inBlockScalar = true;
+      blockParentIndent = indent === -1 ? 0 : indent;
+      blockContentIndent = -1;
+    }
+  }
+
+  return structural;
+}
+
 export interface StructuralValidationOptions {
   skipSizeHeaderTagChecks?: boolean;
 }
@@ -406,10 +450,12 @@ export function validateStructure(
   }
 
   if (lowerPath.endsWith('.yml') || lowerPath.endsWith('.yaml')) {
-    if (/^\t/m.test(proposed) && !/^\t/m.test(original)) {
+    const origYaml = extractYamlStructuralLines(original).join('\n');
+    const propYaml = extractYamlStructuralLines(proposed).join('\n');
+    if (/^\t/m.test(propYaml) && !/^\t/m.test(origYaml)) {
       reasons.push(`Invalid YAML indentation (leading tab) in "${filePath}".`);
     }
-    if (/^\s*\/\//m.test(proposed) && !/^\s*\/\//m.test(original)) {
+    if (/^\s*\/\//m.test(propYaml) && !/^\s*\/\//m.test(origYaml)) {
       reasons.push(`Invalid C-style "//" comment injected into YAML file "${filePath}".`);
     }
   }

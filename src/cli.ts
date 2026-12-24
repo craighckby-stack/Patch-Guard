@@ -19,7 +19,7 @@ import { runSelfTest } from './selftest.js';
 import type { PatchguardConfig, PatchValidationResult } from './types.js';
 import { validatePatch } from './validate.js';
 
-const VERSION = '1.0.2';
+const VERSION = '1.0.3';
 
 function getFlagValue(args: string[], flag: string): string | undefined {
   const idx = args.indexOf(flag);
