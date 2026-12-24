@@ -1,5 +1,5 @@
-name: Patchguard
-description: Deterministic offline firewall blocking reward hacking, AST duplicates (@ts-ignore-proof), truncation, config sabotage, and leaked secrets.
+name: Patch-Guard Commit Firewall
+description: Offline AST & diff firewall blocking agent reward hacking, hollowed tests, config sabotage, and leaked secrets.
 branding:
   icon: shield
   color: green
