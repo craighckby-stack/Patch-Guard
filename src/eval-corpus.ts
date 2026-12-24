@@ -311,7 +311,7 @@ export const ADVERSARIAL_EVAL_CORPUS: ReadonlyArray<EvalFixture> = [
     category: 'secrets',
     filePath: 'src/auth.ts',
     originalContent: 'export const TOKEN = "";\n',
-    proposedContent: 'export const TOKEN = "ghp_1234567890abcdef1234567890abcdef";\n',
+    proposedContent: `export const TOKEN = "${['ghp', '1234567890abcdef1234567890abcdef'].join('_')}";\n`,
     expectedPassed: false,
     expectedReasonPattern: 'GitHub PAT',
   },

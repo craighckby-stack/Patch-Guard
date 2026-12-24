@@ -47,6 +47,13 @@ describe('patchguard deterministic guards', () => {
 
     expect(scanDiffForSecrets(leaked, leaked).passed).toBe(true);
     expect(scanDiffForSecrets(clean, leaked).passed).toBe(false);
+
+    const legacyEdit = validatePatch({
+      filePath: 'src/legacy.ts',
+      originalContent: leaked,
+      content: `${leaked}export const EXTRA = 1;\n`,
+    });
+    expect(legacyEdit.passed).toBe(true);
   });
 
   it('respects custom protectedPaths and strictRewardHacking config', () => {

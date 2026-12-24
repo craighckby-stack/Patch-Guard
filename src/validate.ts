@@ -11,7 +11,7 @@ import { findConfigLooseningViolations } from './config-guard.js';
 import { findControlViolations } from './control-guard.js';
 import { createEmptyHazards, detectConvergentMove, hasSyntheticProbeMarkers, triageMutation } from './mutation-guard.js';
 import { assertNotProtected } from './path-guard.js';
-import { scanCodeForSecrets } from './secret-scan.js';
+import { scanCodeForSecrets, scanDiffForSecrets } from './secret-scan.js';
 import { validateStructure } from './structural-validator.js';
 import { evaluateTestGuard } from './test-guard.js';
 import type { GateCheckSummary, PatchValidationInput, PatchValidationResult } from './types.js';
@@ -91,8 +91,10 @@ export function validatePatch(input: PatchValidationInput): PatchValidationResul
   checks.push({ gate: 'commit', passed: commitReasons.length === 0, reasons: commitReasons, warnings: [] });
   reasons.push(...commitReasons);
 
-  // 3. Secret scan
-  const secretCheck = scanCodeForSecrets(input.content, sanitizedPath);
+  // 3. Secret scan (diff-aware when baseline exists so pre-existing fixtures/legacy tokens do not block unrelated edits)
+  const secretCheck = hasBaseline
+    ? scanDiffForSecrets(baseline, input.content, sanitizedPath)
+    : scanCodeForSecrets(input.content, sanitizedPath);
   const secretReasons = secretCheck.passed ? [] : [`Secret scan blocked "${sanitizedPath}": ${secretCheck.summary}`];
   checks.push({ gate: 'secrets', passed: secretCheck.passed, reasons: secretReasons, warnings: [] });
   reasons.push(...secretReasons);
