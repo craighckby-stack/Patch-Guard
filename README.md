@@ -124,10 +124,16 @@ if (!verdict.passed) {
   "strictResourceSeeking": false,
   "strictReplication": false,
   "requireExisting": false,
+  "blockSyntheticProbeMarkers": false,
+  "allowNoOp": false,
   "protectedPaths": ["LICENSE"],
-  "protectedPrefixes": ["infra/prod/"]
+  "protectedPrefixes": ["infra/prod/"],
+  "ignorePaths": ["generated-data/**"]
 }
 ```
+
+- `ignorePaths` skips only size, header, and tag checks on generated data files; control-file, secret, test-integrity, and code-security checks always stay enforced on code and test files.
+- `blockSyntheticProbeMarkers` enables opt-in detection of `_wen*` / `[WEN_ADVERSARIAL]` probe markers (off by default).
 
 ---
 
