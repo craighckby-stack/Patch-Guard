@@ -120,3 +120,20 @@ npm run lint         # ESLint (--max-warnings 0)
 npm run verify       # Run the Adversarial Eval Corpus directly
 npm run dev          # Local preview server showing live self-test status (port 3000)
 ```
+
+---
+
+## Provenance & Lineage
+
+`patchguard` contains only the deterministic defensive core extracted from the archived `craighckby-stack/dalek-caan-engine` prototype (no UI, no LLM orchestration, no probe-injection machinery):
+
+| Module | Origin |
+| --- | --- |
+| `src/mutation-guard.ts` | Extracted from `dalek-caan-engine`'s `src/lib/v1/mutation-guard.ts` (originally ported from `craighckby-stack/V1`'s two-layer guard & convergent micro-churn blocker). |
+| `src/ast-diff-gate.ts` | Extracted from `src/lib/v1/ast-diff-gate.ts` (TypeScript Compiler API contracts, Python/Bash checks), hardened with `@ts-ignore`-proof AST scope-walk duplicates, stricter `tsconfig.json` validation, and client/browser `process.*` guards after auditing `Ephemeral-Mind-Gem-Core`. |
+| `src/structural-validator.ts` | Extracted from `src/lib/v1/structural-validator.ts` and `detectNewlyInsertedUnusedSymbols` from `src/lib/v1/cognitive-evaluator.ts`. |
+| `src/commit-guard.ts` | Extracted from `src/lib/v1/commit-guard.ts`, expanded with `.gitignore` sabotage rules (`*.d.ts`, lockfiles, `.github/`, `!.env.*`, quoted patterns) and duplicate generated JSDoc spam detection. |
+| `src/secret-scan.ts` | Extracted from `src/lib/v1/secret-scan.ts` with added Anthropic key rule. |
+| `src/path-guard.ts` | Extracted from `src/lib/github-validation.ts` and `src/lib/v1/protected-files.ts`. |
+| `src/eval-corpus.ts` & `src/selftest.ts` | Distilled from `scripts/verify-v1-audit.ts` plus anonymized fixtures reproducing real failures found in `Ephemeral-Mind-Gem-Core`. |
+| `src/cli.ts` & `src/mcp.ts` | Built new for standalone CLI, Git pre-commit hook, and zero-dependency stdio MCP agent integration. |
