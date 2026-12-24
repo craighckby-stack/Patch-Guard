@@ -33,7 +33,7 @@ jobs:
           fi
           BASE_DIR=$(mktemp -d)
           cleanup() {
-            git worktree remove --force "$BASE_DIR" 2>/dev/null || rm -rf "$BASE_DIR"
+            git worktree remove --force "$BASE_DIR" 2>/dev/null || git worktree prune 2>/dev/null || true
           }
           trap cleanup EXIT
           git worktree add --detach "$BASE_DIR" "$BASE_SHA"
