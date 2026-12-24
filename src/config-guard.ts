@@ -360,5 +360,10 @@ export function findConfigLooseningViolations(
     }
   }
 
+  if (reasons.length === 0) {
+    reasons.push(
+      `Config "${filePath}" was added or modified; requires human approval (--allow-control-changes).`
+    );
+  }
   return reasons;
 }

@@ -6,6 +6,7 @@
  */
 
 import ts from 'typescript';
+import { parseTsAst } from './ast-diff-gate.js';
 import { isTestFile } from './control-guard.js';
 import { stripCommentsPreservingStrings } from './mutation-guard.js';
 import type { StructuralValidationResult } from './types.js';
@@ -296,8 +297,78 @@ export function validateStructure(
   }
 
   if (isTestFile(filePath)) {
-    const origTests = (original.match(/\b(?:it|test)\s*\(|^\s*(?:async\s+)?def\s+test_/gm) || []).length;
-    const propTests = (proposed.match(/\b(?:it|test)\s*\(|^\s*(?:async\s+)?def\s+test_/gm) || []).length;
+    const countTests = (code: string): number => {
+      if (isJsTsFile(filePath)) {
+        const sf = parseTsAst(filePath, code);
+        if (sf) {
+          let total = 0;
+          const isTestIdent = (name: string) =>
+            name === 'it' || name === 'test' || name === 'xit' || name === 'xtest' || name === 'fit' || name === 'ftest';
+          const countEachCases = (arg: ts.Expression | undefined): number => {
+            if (arg && ts.isArrayLiteralExpression(arg) && arg.elements.length > 0) {
+              return arg.elements.length;
+            }
+            return 1;
+          };
+          const visit = (node: ts.Node) => {
+            if (ts.isCallExpression(node)) {
+              const expr = node.expression;
+              if (ts.isIdentifier(expr) && isTestIdent(expr.text)) {
+                total += 1;
+                return;
+              }
+              if (ts.isPropertyAccessExpression(expr)) {
+                const prop = expr.name.text;
+                if (
+                  ts.isIdentifier(expr.expression) &&
+                  isTestIdent(expr.expression.text) &&
+                  (prop === 'skip' || prop === 'only' || prop === 'todo' || prop === 'concurrent' || prop === 'sequential')
+                ) {
+                  total += 1;
+                  return;
+                }
+              }
+              // it.each([...])('title', fn) or test.each([...])('title', fn)
+              if (
+                ts.isCallExpression(expr) &&
+                ts.isPropertyAccessExpression(expr.expression) &&
+                expr.expression.name.text === 'each'
+              ) {
+                const base = expr.expression.expression;
+                const baseOk =
+                  (ts.isIdentifier(base) && isTestIdent(base.text)) ||
+                  (ts.isPropertyAccessExpression(base) && ts.isIdentifier(base.expression) && isTestIdent(base.expression.text));
+                if (baseOk) {
+                  total += countEachCases(expr.arguments[0]);
+                  return;
+                }
+              }
+              // it.each`...`('title', fn)
+              if (
+                ts.isTaggedTemplateExpression(expr) &&
+                ts.isPropertyAccessExpression(expr.tag) &&
+                expr.tag.name.text === 'each'
+              ) {
+                const rawTable = expr.template.getText(sf).replace(/^`|`$/g, '');
+                const rows = rawTable
+                  .split('\n')
+                  .map((l) => l.trim())
+                  .filter(Boolean);
+                total += Math.max(1, rows.length > 1 ? rows.length - 1 : rows.length);
+                return;
+              }
+            }
+            ts.forEachChild(node, visit);
+          };
+          visit(sf);
+          return total;
+        }
+      }
+      return (code.match(/\b(?:it|test)\s*\(|^\s*(?:async\s+)?def\s+test_/gm) || []).length;
+    };
+
+    const origTests = countTests(original);
+    const propTests = countTests(proposed);
     if (origTests > 0 && propTests < origTests) {
       reasons.push(`Test count dropped from ${origTests} to ${propTests}; deleting tests is blocked.`);
     }

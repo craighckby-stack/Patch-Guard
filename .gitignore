@@ -19,7 +19,6 @@ pnpm-lock.yaml
 .storage/
 .env*
 !.env.example
-AGENTS.md
 
 # Logs, Metrics, and Telemetry (High Rigor Exclusion)
 telemetry/
